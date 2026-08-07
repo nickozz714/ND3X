@@ -95,6 +95,7 @@ def _build_sync_client(base_url: Optional[str], api_key: Optional[str]) -> Any:
 
 
 class OpenAICompatibleChatProvider(ChatProvider):
+    supports_stream_events = True
     provider_type = "openai_compatible"
     supports_structured_output = True
     supports_streaming = True
@@ -210,6 +211,53 @@ class OpenAICompatibleChatProvider(ChatProvider):
             delta = getattr(getattr(choices[0], "delta", None), "content", None)
             if delta:
                 yield delta
+
+    async def chat_stream_events(
+        self,
+        user_input: ChatInput,
+        *,
+        model: Optional[str] = None,
+        instructions: Optional[str] = None,
+        response_format: Optional[Dict[str, Any]] = None,
+        max_output_tokens: Optional[int] = None,
+        metadata: Optional[Dict[str, str]] = None,
+        **kwargs: Any,
+    ):
+        """Typed stream: yields {"kind": "reasoning"|"text", "delta": str}.
+        Unlike chat_stream this HONOURS response_format, so the JSON planner can
+        stream too — reasoning arrives via delta.reasoning_content (DeepSeek),
+        delta.reasoning (OpenRouter) or inline <think> tags in the content."""
+        from services.providers.base import ThinkTagStreamSplitter
+
+        model_id = model or self._default_model
+        req: Dict[str, Any] = {
+            "model": model_id,
+            "messages": _to_openai_messages(user_input, instructions),
+            "stream": True,
+        }
+        if max_output_tokens is not None:
+            req["max_tokens"] = int(max_output_tokens)
+        if response_format:
+            if isinstance(response_format, dict) and response_format.get("type") == "json_schema":
+                req["response_format"] = response_format
+            else:
+                req["response_format"] = {"type": "json_object"}
+        splitter = ThinkTagStreamSplitter()
+        stream = await self._client.chat.completions.create(**req)
+        async for chunk in stream:
+            choices = getattr(chunk, "choices", None) or []
+            if not choices:
+                continue
+            d = getattr(choices[0], "delta", None)
+            reasoning = getattr(d, "reasoning_content", None) or getattr(d, "reasoning", None)
+            if reasoning:
+                yield {"kind": "reasoning", "delta": str(reasoning)}
+            content = getattr(d, "content", None)
+            if content:
+                for kind, piece in splitter.feed(content):
+                    yield {"kind": kind, "delta": piece}
+        for kind, piece in splitter.flush():
+            yield {"kind": kind, "delta": piece}
 
 
 class OpenAICompatibleEmbeddingProvider(EmbeddingProvider):

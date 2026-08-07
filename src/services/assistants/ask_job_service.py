@@ -435,6 +435,19 @@ class AskJobService:
                 **base,
             }
 
+        if event_type == "model_reasoning_partial":
+            # Live thinking of a reasoning model (status-only, not traced): the
+            # FE shows this as a growing "Redenering" block while the model works.
+            chars = event.get("reasoning_chars")
+            return {
+                "state": "running",
+                "phase": "reasoning",
+                "message": f"Model redeneert… ({chars} tekens)" if chars else "Model redeneert…",
+                "assistant": event.get("assistant"),
+                "reasoning_partial": event.get("reasoning_partial") or "",
+                **base,
+            }
+
         if event_type == "model_reasoning":
             # Reasoning models: keep the spinner label short — the full text
             # travels in the accumulated `steps` (kind "reasoning").

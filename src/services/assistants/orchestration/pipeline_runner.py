@@ -1345,7 +1345,12 @@ class AssistantPipelineRunner:
                     final_answer_len=len(_extract_partial_final_answer(text) or ""),
                 )
                 if text:
-                    plan_resp = SimpleNamespace(text=text)
+                    # Proxied reasoning models can leak <think> tags into the
+                    # streamed text — split them off as reasoning.
+                    from services.providers.base import split_reasoning_tags as _split_rt
+                    _clean, _stream_reason = _split_rt(text)
+                    if _clean:
+                        plan_resp = SimpleNamespace(text=_clean, reasoning=_stream_reason)
             except Exception as exc:  # noqa: BLE001 — fall back to non-streaming
                 log.warningx(
                     "Planner streaming mislukt; val terug op non-streaming",
@@ -1353,6 +1358,61 @@ class AssistantPipelineRunner:
                     error=str(exc),
                 )
                 plan_resp = None
+        elif plan_resp is None and progress_cb is not None:
+            # Alternate providers (OpenRouter/Anthropic/Ollama): typed streaming keeps
+            # the JSON planner contract AND shows the model's reasoning LIVE — the fix
+            # for a reasoning model sitting on an opaque "Thinking…" for a long time.
+            _events_fn = getattr(self.openai, "ask_orchestration_stream_events", None)
+            if callable(_events_fn):
+                try:
+                    _txt: list[str] = []
+                    _reason: list[str] = []
+                    _last_emit = 0.0
+                    async for _sev in _events_fn(
+                        plan_input,
+                        role=planner_role,
+                        instructions=effective_instructions,
+                        model=model,
+                        max_output_tokens=6000,
+                        json_schema=getattr(getattr(assistant, "config", None), "schema", None),
+                        metadata=planner_metadata,
+                    ):
+                        if _sev.get("kind") == "reasoning":
+                            _reason.append(_sev.get("delta") or "")
+                            _now = time.monotonic()
+                            if _now - _last_emit >= 0.5:
+                                _last_emit = _now
+                                try:
+                                    progress_cb({
+                                        "type": "model_reasoning_partial",
+                                        "turn_id": turn_id,
+                                        "assistant": assistant_name,
+                                        "reasoning_partial": "".join(_reason)[-4000:],
+                                        "reasoning_chars": sum(len(p) for p in _reason),
+                                    })
+                                except Exception:  # noqa: BLE001
+                                    pass
+                        else:
+                            _txt.append(_sev.get("delta") or "")
+                    _stream_text = "".join(_txt).strip()
+                    log.infox(
+                        "Planner typed-gestreamd",
+                        session_id=session_id, turn_id=turn_id, assistant_name=assistant_name,
+                        text_chars=len(_stream_text),
+                        reasoning_chars=sum(len(p) for p in _reason),
+                    )
+                    if _stream_text:
+                        plan_resp = SimpleNamespace(
+                            text=_stream_text, reasoning="".join(_reason).strip())
+                except NotImplementedError:
+                    pass  # provider can't do typed streaming → non-streaming fallback
+                except Exception as exc:  # noqa: BLE001 — fall back to non-streaming
+                    log.warningx(
+                        "Planner typed streaming mislukt; val terug op non-streaming",
+                        session_id=session_id, turn_id=turn_id, assistant_name=assistant_name,
+                        error=str(exc),
+                    )
+                    plan_resp = None
 
         if plan_resp is None:
             try:

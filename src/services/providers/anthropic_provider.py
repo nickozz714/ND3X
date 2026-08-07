@@ -128,6 +128,7 @@ def _with_retrieval_documents(
 
 
 class AnthropicChatProvider(ChatProvider):
+    supports_stream_events = True
     provider_type = "anthropic"
     supports_structured_output = True  # via prompt-embedded schema + text parsing
     supports_streaming = True
@@ -248,6 +249,61 @@ class AnthropicChatProvider(ChatProvider):
             async for delta in stream.text_stream:
                 if delta:
                     yield delta
+            final = await stream.get_final_message()
+            u = getattr(final, "usage", None)
+            usage_in = getattr(u, "input_tokens", None)
+            usage_out = getattr(u, "output_tokens", None)
+        try:
+            from services.providers.usage_accumulator import add as _usage_add
+            _usage_add(input_tokens=usage_in, output_tokens=usage_out,
+                       model=model_id, provider_type=self.provider_type)
+        except Exception:  # noqa: BLE001
+            pass
+
+    async def chat_stream_events(
+        self,
+        user_input: ChatInput,
+        *,
+        model: Optional[str] = None,
+        instructions: Optional[str] = None,
+        response_format: Optional[Dict[str, Any]] = None,
+        max_output_tokens: Optional[int] = None,
+        metadata: Optional[Dict[str, str]] = None,
+        **kwargs: Any,
+    ):
+        """Typed stream: yields {"kind": "reasoning"|"text", "delta": str}.
+        Thinking deltas (adaptive thinking) stream as reasoning; a JSON contract
+        (response_format) is enforced via the system directive, like chat()."""
+        system, messages = _split_system_and_messages(user_input, instructions)
+        if not response_format:
+            messages = _with_retrieval_documents(messages, provider_id=self._provider_id)
+        if response_format and system:
+            system = system + (
+                "\n\nReturn ONLY a single valid JSON object that matches the required "
+                "schema. No prose, no markdown code fences."
+            )
+        model_id = model or self._default_model
+        usage_in = usage_out = None
+        async with self._client.messages.stream(
+            model=model_id,
+            max_tokens=int(max_output_tokens or _DEFAULT_MAX_TOKENS),
+            system=system,
+            messages=messages,
+            thinking={"type": "adaptive"},
+        ) as stream:
+            async for event in stream:
+                if getattr(event, "type", None) != "content_block_delta":
+                    continue
+                d = getattr(event, "delta", None)
+                dtype = getattr(d, "type", None)
+                if dtype == "thinking_delta":
+                    piece = getattr(d, "thinking", "") or ""
+                    if piece:
+                        yield {"kind": "reasoning", "delta": piece}
+                elif dtype == "text_delta":
+                    piece = getattr(d, "text", "") or ""
+                    if piece:
+                        yield {"kind": "text", "delta": piece}
             final = await stream.get_final_message()
             u = getattr(final, "usage", None)
             usage_in = getattr(u, "input_tokens", None)

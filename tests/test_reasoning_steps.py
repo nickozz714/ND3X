@@ -39,3 +39,25 @@ def test_steps_from_trace_maps_model_reasoning():
     ]
     # Leeg reasoning-veld levert géén stap op.
     assert steps_from_trace([{"type": "model_reasoning", "reasoning": "  "}]) == []
+
+
+def test_think_tag_stream_splitter_across_deltas():
+    """Streaming: tags mogen over delta-grenzen heen gebroken zijn."""
+    from services.providers.base import ThinkTagStreamSplitter
+
+    s = ThinkTagStreamSplitter()
+    chunks: list[tuple[str, str]] = []
+    for delta in ["<thi", "nk>redeneer ", "stap 1</th", "ink>{\"antwoord\"", ": 4}"]:
+        chunks.extend(s.feed(delta))
+    chunks.extend(s.flush())
+    reasoning = "".join(t for k, t in chunks if k == "reasoning")
+    text = "".join(t for k, t in chunks if k == "text")
+    assert reasoning == "redeneer stap 1"
+    assert text == '{"antwoord": 4}'
+
+    # Zonder tags: alles is tekst, ook met een '<' die geen tag blijkt.
+    s2 = ThinkTagStreamSplitter()
+    out = s2.feed("a < b en verder")
+    out += s2.flush()
+    assert "".join(t for k, t in out if k == "text") == "a < b en verder"
+    assert all(k == "text" for k, _ in out)

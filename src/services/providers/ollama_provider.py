@@ -103,6 +103,7 @@ def _estimate_tokens(messages: List[Dict[str, Any]]) -> int:
 
 
 class OllamaChatProvider(ChatProvider):
+    supports_stream_events = True
     provider_type = "ollama"
     supports_structured_output = True
     supports_streaming = True
@@ -260,6 +261,74 @@ class OllamaChatProvider(ChatProvider):
                     delta = ((obj.get("message") or {}).get("content")) or ""
                     if delta:
                         yield delta
+        finally:
+            if own:
+                await client.aclose()
+
+    async def chat_stream_events(
+        self,
+        user_input: ChatInput,
+        *,
+        model: Optional[str] = None,
+        instructions: Optional[str] = None,
+        response_format: Optional[Dict[str, Any]] = None,
+        max_output_tokens: Optional[int] = None,
+        metadata: Optional[Dict[str, str]] = None,
+        **kwargs: Any,
+    ):
+        """Typed stream: yields {"kind": "reasoning"|"text", "delta": str} from the
+        native NDJSON stream, honouring `format` (JSON planner). Reasoning comes
+        from message.thinking deltas (Ollama native) or inline <think> tags."""
+        from services.providers.base import ThinkTagStreamSplitter
+
+        model_id = model or self._default_model
+        messages = _to_ollama_messages(user_input, instructions)
+        num_ctx = self._resolve_num_ctx(model_id, messages)
+        body: Dict[str, Any] = {
+            "model": model_id,
+            "messages": messages,
+            "stream": True,
+            "options": {"num_ctx": num_ctx},
+        }
+        if max_output_tokens is not None:
+            body["options"]["num_predict"] = int(max_output_tokens)
+        if response_format:
+            fmt = self._to_format(response_format)
+            if fmt:
+                body["format"] = fmt
+        splitter = ThinkTagStreamSplitter()
+        timeout = httpx.Timeout(_client_timeout(), connect=10.0)
+        client = self._client
+        own = client is None
+        if own:
+            client = httpx.AsyncClient(timeout=timeout)
+        try:
+            async with client.stream("POST", f"{self._base}/api/chat", json=body) as resp:
+                if resp.status_code >= 400:
+                    await resp.aread()
+                    raise RuntimeError(
+                        f"Ollama chat stream failed for '{model_id}': {self._body_error(resp)}"
+                    )
+                async for line in resp.aiter_lines():
+                    line = (line or "").strip()
+                    if not line:
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except Exception:  # noqa: BLE001 — skip a garbled line
+                        continue
+                    if obj.get("error"):
+                        raise RuntimeError(f"Ollama chat stream error: {obj['error']}")
+                    msg = obj.get("message") or {}
+                    thinking = msg.get("thinking") or ""
+                    if thinking:
+                        yield {"kind": "reasoning", "delta": thinking}
+                    content = msg.get("content") or ""
+                    if content:
+                        for kind, piece in splitter.feed(content):
+                            yield {"kind": kind, "delta": piece}
+            for kind, piece in splitter.flush():
+                yield {"kind": kind, "delta": piece}
         finally:
             if own:
                 await client.aclose()

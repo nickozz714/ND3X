@@ -315,6 +315,51 @@ class LLMRouter:
         finally:
             _ua.reset_role(tok)
 
+    async def ask_orchestration_stream_events(
+        self,
+        user_input,
+        *,
+        role: str,
+        model: Optional[str] = None,
+        instructions: Optional[str] = None,
+        max_output_tokens: Optional[int] = None,
+        metadata: Optional[dict] = None,
+        json_schema: Optional[dict] = None,
+        **kwargs,
+    ) -> AsyncIterator[dict]:
+        """Typed stream ({"kind": "reasoning"|"text", "delta": str}) for planner-
+        style calls on alternate providers: response_format is wired exactly like
+        ask_orchestration_async, so the JSON contract holds while the model's
+        reasoning streams live. Raises NotImplementedError when the resolved
+        provider can't do typed streaming (caller falls back to non-streaming)."""
+        resolved = self._resolve_chat(model, role)
+        if resolved is None:
+            raise NotImplementedError("OpenAI base path has no typed event stream")
+        provider, eff_model = resolved
+        if not getattr(provider, "supports_stream_events", False):
+            raise NotImplementedError(
+                f"Provider {provider.provider_type} does not support stream events")
+        response_format = None
+        if not (role or "").startswith("writer:"):
+            if json_schema:
+                response_format = {
+                    "type": "json_schema",
+                    "json_schema": {"name": "output", "schema": json_schema, "strict": False},
+                }
+            else:
+                response_format = {"type": "json_object"}
+        from services.providers import usage_accumulator as _ua
+        tok = _ua.set_role(role)
+        try:
+            async for event in provider.chat_stream_events(
+                user_input, model=eff_model or model, instructions=instructions,
+                response_format=response_format,
+                max_output_tokens=max_output_tokens, metadata=metadata,
+            ):
+                yield event
+        finally:
+            _ua.reset_role(tok)
+
     async def ask_async(self, user_input, *, model: Optional[str] = None, **kwargs):
         resolved = self._resolve_chat(model, None)
         if resolved is None:
