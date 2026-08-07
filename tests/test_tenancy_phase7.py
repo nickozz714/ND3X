@@ -195,8 +195,12 @@ def test_project_listing_visibility_and_counts(db):
         def __init__(self, user_id, org_id, org_role):
             self.user_id, self.org_id, self.org_role = user_id, org_id, org_role
 
+    from models.authenticate import User
     org = Organization(name="A", slug="a")
-    db.add(org); db.commit()
+    db.add(org)
+    db.add_all([User(email="u1@a.io", password_hash="x", roles=["User"]),
+                User(email="u2@a.io", password_hash="x", roles=["User"])])
+    db.commit()
     shared = AssistantProjectModel(id="shared", name="Shared", org_id=org.id,
                                    created_at="2026-01-01", updated_at="2026-01-01")
     p_own = AssistantProjectModel(id="p-own", name="Persoonlijk", domain="personal",
@@ -209,8 +213,11 @@ def test_project_listing_visibility_and_counts(db):
     _thread(db, "t1", project_id="shared")
     db.commit()
 
-    admin_view = {p["id"] for p in list_projects(_Ctx(1, org.id, "admin"), db)}
-    assert admin_view == {"shared", "p-own", "p-other"}      # admin ziet alles
+    admin_rows = list_projects(_Ctx(1, org.id, "admin"), db)
+    assert {p["id"] for p in admin_rows} == {"shared", "p-own", "p-other"}  # admin ziet alles
+    # Gelijknamige persoonlijke projecten zijn te onderscheiden via de eigenaar.
+    other_row = next(p for p in admin_rows if p["id"] == "p-other")
+    assert other_row["owner_email"] == "u2@a.io"
 
     member_view = list_projects(_Ctx(1, org.id, "member"), db)
     assert {p["id"] for p in member_view} == {"shared", "p-own"}  # niet andermans persoonlijk

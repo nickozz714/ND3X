@@ -380,17 +380,21 @@ def list_projects(ctx=Depends(require_org), db: Session = Depends(get_db)):
         is_personal = getattr(pr, "domain", None) == "personal"
         if is_personal and not is_admin and pr.id not in my_projects:
             continue
-        members = db.query(ProjectMember).filter(ProjectMember.project_id == pr.id).count()
+        prms = db.query(ProjectMember).filter(ProjectMember.project_id == pr.id).all()
         grants = db.query(ProjectSkill).filter(ProjectSkill.project_id == pr.id).count()
         threads = db.query(AssistantThreadModel).filter(AssistantThreadModel.project_id == pr.id).count()
+        # Owner label so an admin can tell same-named (personal) projects apart.
+        lead = next((m for m in prms if m.role == "lead"), prms[0] if prms else None)
+        lead_user = db.get(User, lead.user_id) if lead else None
         out.append({
             "id": pr.id, "name": pr.name, "description": pr.description,
             "domain": getattr(pr, "domain", None),
             "status": getattr(pr, "status", "active"),
             "is_archived": bool(getattr(pr, "is_archived", False)),
-            "member_count": members, "grant_count": grants,
+            "member_count": len(prms), "grant_count": grants,
             "thread_count": threads,
             "is_member": pr.id in my_projects,
+            "owner_email": getattr(lead_user, "email", None),
         })
     return out
 
