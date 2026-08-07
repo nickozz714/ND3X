@@ -74,6 +74,16 @@ def _extract_text(resp: Any) -> str:
     return "".join(parts)
 
 
+def _extract_thinking(resp: Any) -> str:
+    """Concatenated thinking blocks (adaptive thinking) — surfaced as the
+    model's reasoning in the chat step thread; never part of the answer text."""
+    parts: List[str] = []
+    for block in getattr(resp, "content", None) or []:
+        if getattr(block, "type", None) == "thinking":
+            parts.append(getattr(block, "thinking", "") or "")
+    return "\n\n".join(p for p in parts if p.strip())
+
+
 def _with_retrieval_documents(
     messages: List[Dict[str, Any]], *, provider_id: int
 ) -> List[Dict[str, Any]]:
@@ -208,6 +218,7 @@ class AnthropicChatProvider(ChatProvider):
             provider=self.provider_type,
             model=model_id,
             usage=usage,
+            reasoning=_extract_thinking(resp),
         )
 
     async def chat_stream(

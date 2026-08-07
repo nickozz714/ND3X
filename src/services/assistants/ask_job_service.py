@@ -435,6 +435,17 @@ class AskJobService:
                 **base,
             }
 
+        if event_type == "model_reasoning":
+            # Reasoning models: keep the spinner label short — the full text
+            # travels in the accumulated `steps` (kind "reasoning").
+            return {
+                "state": "running",
+                "phase": "reasoning",
+                "message": summary or "Model redeneert…",
+                "assistant": event.get("assistant"),
+                **base,
+            }
+
         if event_type == "midturn_message":
             return {
                 "state": "running",

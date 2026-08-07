@@ -1382,6 +1382,19 @@ class AssistantPipelineRunner:
                 )
                 raise
         _planner_text = getattr(plan_resp, "text", "") or ""
+        # Reasoning models: surface the model's thinking as a collapsible step in
+        # the chat (trace event → live status + persisted step thread). Additive:
+        # models without reasoning simply never emit this.
+        _planner_reasoning = (getattr(plan_resp, "reasoning", "") or "").strip()
+        if _planner_reasoning and not bool(payload.get("_workflow_background")):
+            self.trace_fn(
+                trace, thread_id=session_id, turn_id=turn_id,
+                type="model_reasoning",
+                summary=f"Model reasoning ({len(_planner_reasoning)} tekens)",
+                data={"assistant": assistant_name, "model": model,
+                      "reasoning": _planner_reasoning[:8000]},
+                progress_cb=progress_cb,
+            )
         _planner_dur = round(time.monotonic() - _planner_t0, 2)
         # Slow-step flag (TODO 1.4): a planner call over the threshold is marked
         # warn in the audit + logged, and counted in the per-model metrics rollup.
@@ -2956,6 +2969,17 @@ class AssistantPipelineRunner:
                 metadata=writer_metadata,
             )
             raw_answer = (write_resp.text or "").strip()
+            # Reasoning models: surface the writer's thinking as a collapsible step.
+            _writer_reasoning = (getattr(write_resp, "reasoning", "") or "").strip()
+            if _writer_reasoning and not bool(payload.get("_workflow_background")):
+                self.trace_fn(
+                    trace, thread_id=session_id, turn_id=turn_id,
+                    type="model_reasoning",
+                    summary=f"Model reasoning ({len(_writer_reasoning)} tekens)",
+                    data={"assistant": assistant_name, "model": model,
+                          "reasoning": _writer_reasoning[:8000]},
+                    progress_cb=progress_cb,
+                )
 
         log.infox(
             "Pipeline final writer response ontvangen",

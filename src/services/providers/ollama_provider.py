@@ -24,7 +24,7 @@ from typing import Any, Dict, List, Optional
 import httpx
 
 from component.logging import get_logger
-from services.providers.base import ChatInput, ChatProvider, ChatResult
+from services.providers.base import ChatInput, ChatProvider, ChatResult, split_reasoning_tags
 
 log = get_logger(__name__)
 
@@ -181,7 +181,12 @@ class OllamaChatProvider(ChatProvider):
             err = self._body_error(resp)
             raise RuntimeError(f"Ollama chat failed for '{model_id}': {err}")
         data = resp.json()
-        text = ((data.get("message") or {}).get("content")) or ""
+        _msg = data.get("message") or {}
+        text = _msg.get("content") or ""
+        # Reasoning models: Ollama's native `thinking` field, else inline <think> tags.
+        reasoning = _msg.get("thinking") or ""
+        if not reasoning:
+            text, reasoning = split_reasoning_tags(text)
         prompt_tokens = data.get("prompt_eval_count")
         completion_tokens = data.get("eval_count")
         # A prompt that exactly fills the window is the truncation signature —
@@ -204,6 +209,7 @@ class OllamaChatProvider(ChatProvider):
             provider=self.provider_type,
             model=model_id,
             usage={"prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens},
+            reasoning=reasoning,
         )
 
     async def chat_stream(

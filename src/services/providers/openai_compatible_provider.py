@@ -20,6 +20,7 @@ from services.providers.base import (
     EmbeddingProvider,
     SpeechProvider,
     TranscriptionProvider,
+    split_reasoning_tags,
 )
 
 log = get_logger(__name__)
@@ -152,7 +153,14 @@ class OpenAICompatibleChatProvider(ChatProvider):
             else:
                 raise
         choice = resp.choices[0] if getattr(resp, "choices", None) else None
-        text = (getattr(getattr(choice, "message", None), "content", None) or "") if choice else ""
+        _msg = getattr(choice, "message", None) if choice else None
+        text = (getattr(_msg, "content", None) or "") if _msg else ""
+        # Reasoning models expose thinking as message.reasoning_content (DeepSeek),
+        # message.reasoning (OpenRouter), or inline <think> tags in the text.
+        reasoning = ((getattr(_msg, "reasoning_content", None)
+                      or getattr(_msg, "reasoning", None) or "") if _msg else "")
+        if not reasoning:
+            text, reasoning = split_reasoning_tags(text)
         usage_obj = getattr(resp, "usage", None)
         usage = {
             "prompt_tokens": getattr(usage_obj, "prompt_tokens", None),
@@ -171,6 +179,7 @@ class OpenAICompatibleChatProvider(ChatProvider):
             provider=self.provider_type,
             model=model_id,
             usage=usage,
+            reasoning=str(reasoning or ""),
         )
 
     async def chat_stream(

@@ -14,6 +14,7 @@ provider/model/usage metadata.
 from __future__ import annotations
 
 import abc
+import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Union
 
@@ -29,6 +30,27 @@ class ChatResult:
     provider: str = ""
     model: str = ""
     usage: Dict[str, Any] = field(default_factory=dict)
+    #: The model's reasoning/thinking for this call, when the model exposes it
+    #: (Anthropic thinking blocks, <think> tags of local reasoning models, …).
+    #: Never part of `text`; the chat shows it as a collapsible step.
+    reasoning: str = ""
+
+
+_THINK_TAG_RE = re.compile(r"<think>(.*?)</think>\s*", flags=re.DOTALL)
+
+
+def split_reasoning_tags(text: str) -> tuple[str, str]:
+    """Split inline <think>…</think> reasoning (DeepSeek-style local models) out
+    of a completion. Returns (clean_text, reasoning). A response that STARTS
+    with an unclosed <think> (truncated thinking) yields everything as
+    reasoning and empty text."""
+    if not text or "<think>" not in text:
+        return text, ""
+    reasoning_parts = [m.group(1).strip() for m in _THINK_TAG_RE.finditer(text)]
+    clean = _THINK_TAG_RE.sub("", text)
+    if not reasoning_parts and text.lstrip().startswith("<think>"):
+        return "", text.lstrip()[len("<think>"):].strip()
+    return clean.strip(), "\n\n".join(p for p in reasoning_parts if p)
 
 
 class ChatProvider(abc.ABC):

@@ -719,6 +719,12 @@ def steps_from_trace(trace: Optional[list]) -> list:
                 pretty = ", ".join(str(n) for n in names)
                 txt = (ev.get("summary") or f"Using skill: {pretty}").strip()
                 steps.append({"kind": "skill", "text": txt, "skills": list(names)})
+        elif t == "model_reasoning":
+            # The model's thinking for a step (reasoning models only) — the chat
+            # renders this as a collapsible "Redenering" block.
+            txt = (ev.get("reasoning") or "").strip()
+            if txt:
+                steps.append({"kind": "reasoning", "text": txt})
         elif t == "tool_call":
             steps.append({"kind": "tool", "text": (ev.get("summary") or f"Using {ev.get('tool') or 'a tool'}").strip()})
         elif t == "tool_result":
