@@ -54,6 +54,55 @@ class PlaygroundService:
 
     # ── levenscyclus ──────────────────────────────────────────────────────────
 
+    def _resolve_repo_specs(
+        self, repos: Optional[List[Dict[str, Any]]], *, project_id: str,
+    ) -> List[Dict[str, Any]]:
+        """Normaliseer de gevraagde repos naar clone-specs. Twee vormen:
+        {repository_id} — een bekende repo uit de Repositories-registry (URL +
+        eventueel token via diens Secret), of {url, name?, token?} — een losse
+        clone-URL met optionele PAT. Tokens blijven in de spec voor de clone-
+        helper maar worden NOOIT op de playground-rij opgeslagen."""
+        specs: List[Dict[str, Any]] = []
+        for entry in (repos or []):
+            if entry.get("repository_id"):
+                from models.repository import Repository
+                row = self.db.get(Repository, int(entry["repository_id"]))
+                if not row:
+                    raise HTTPException(status_code=404, detail="Repository niet gevonden in de registry")
+                token = None
+                if row.credential_secret:
+                    try:
+                        from services.secret_service import SecretService
+                        token = SecretService(self.db).get_value(row.credential_secret)
+                    except Exception:  # noqa: BLE001 — clone probeert het dan anoniem
+                        token = None
+                specs.append({"name": row.name, "url": row.remote_url,
+                              "token": token, "source": "registry"})
+            elif (entry.get("url") or "").strip():
+                url = entry["url"].strip()
+                specs.append({
+                    "name": (entry.get("name") or url.rstrip("/").split("/")[-1]).removesuffix(".git"),
+                    "url": url,
+                    "token": (entry.get("token") or "").strip() or None,
+                    "source": "url",
+                })
+        return specs
+
+    async def _clone_into_volume(self, p: Playground, spec: Dict[str, Any]) -> None:
+        """Clone via de kortlevende helper mét netwerk. Authenticatie gaat als
+        git http.extraHeader uit een env-var (zelfde conventie als
+        git_service): het token staat nooit in argv of in de agent-container."""
+        import base64 as _b64
+        env = {"REPO_URL": spec["url"], "DEST": spec["name"]}
+        if spec.get("token"):
+            env["GIT_AUTH"] = _b64.b64encode(
+                f"x-access-token:{spec['token']}".encode()).decode()
+        cmd = ["sh", "-c",
+               'git ${GIT_AUTH:+-c "http.extraHeader=AUTHORIZATION: basic $GIT_AUTH"} '
+               'clone --depth 1 "$REPO_URL" "$DEST"']
+        await self.runtime.run_ephemeral(
+            image=p.image, volume=p.volume_name, cmd=cmd, env=env)
+
     async def create(
         self,
         *,
@@ -62,17 +111,20 @@ class PlaygroundService:
         org_id: Optional[int],
         created_by: Optional[int],
         image: Optional[str] = None,
-        repos: Optional[List[Dict[str, str]]] = None,
+        repos: Optional[List[Dict[str, Any]]] = None,
         cpu_limit: float = 1.0,
         mem_limit_mb: int = 2048,
         allow_network: bool = True,
         ttl_hours: int = 24,
+        ports: Optional[List[int]] = None,
+        data_guard: bool = True,
     ) -> Dict[str, Any]:
         name = (name or "").strip()
         if not name:
             raise HTTPException(status_code=400, detail="Naam is verplicht")
         if not self.runtime.is_available() or not await self.runtime.daemon_up():
             raise HTTPException(status_code=503, detail="Docker is niet beschikbaar op de server")
+        specs = self._resolve_repo_specs(repos, project_id=project_id)
 
         pid = str(uuid4())
         now = _now_iso()
@@ -84,29 +136,24 @@ class PlaygroundService:
             volume_name=f"nd3x_pg_{pid[:12]}", created_by=created_by,
             cpu_limit=float(cpu_limit or 1.0), mem_limit_mb=int(mem_limit_mb or 2048),
             allow_network=bool(allow_network), ttl_hours=ttl_hours, expires_at=expires,
-            repos=list(repos or []), created_at=now, updated_at=now,
+            # Tokens gestript — alleen herkomst-metadata wordt bewaard.
+            repos=[{"name": s["name"], "url": s["url"], "source": s["source"],
+                    "authenticated": bool(s.get("token"))} for s in specs],
+            ports=[int(x) for x in (ports or [])][:8],
+            data_guard=bool(data_guard),
+            created_at=now, updated_at=now,
         )
         self.db.add(p)
         self.db.commit()
 
         try:
             await self.runtime.create_volume(p.volume_name)
-            # Repo-clones lopen via een kortlevende helper MET netwerk op het
-            # volume — zo werkt clonen ook bij allow_network=false en komen
-            # credentials nooit in de agent-container (docs/PLAYGROUND.md).
-            for repo in (repos or []):
-                url = (repo.get("url") or "").strip()
-                if not url:
-                    continue
-                dest = (repo.get("name") or url.rstrip("/").split("/")[-1]).removesuffix(".git")
-                await self.runtime.run_ephemeral(
-                    image=p.image, volume=p.volume_name,
-                    cmd=["git", "clone", "--depth", "1", url, dest],
-                )
+            for spec in specs:
+                await self._clone_into_volume(p, spec)
             container_id = await self.runtime.run_container(
                 name=f"nd3x-pg-{pid[:12]}", image=p.image, volume=p.volume_name,
                 cpu_limit=p.cpu_limit, mem_limit_mb=p.mem_limit_mb,
-                allow_network=p.allow_network,
+                allow_network=p.allow_network, ports=p.ports or [],
             )
             p.container_id = container_id
             p.status = "running"
@@ -265,6 +312,18 @@ class PlaygroundService:
 
     # ── serialisatie ──────────────────────────────────────────────────────────
 
+    async def detail(self, playground_id: str, *, project_id: Optional[str] = None) -> Dict[str, Any]:
+        """Dict + live poort-mapping (container-poort → localhost-poort) wanneer
+        de playground draait — zo is een API/MCP-server in de container bereikbaar."""
+        p = self.get(playground_id, project_id=project_id)
+        out = self._to_dict(p)
+        if p.status == "running" and p.container_id and (p.ports or []):
+            try:
+                out["port_map"] = await self.runtime.port_map(p.container_id)
+            except Exception:  # noqa: BLE001
+                out["port_map"] = {}
+        return out
+
     def _to_dict(self, p: Playground) -> Dict[str, Any]:
         return {
             "id": p.id, "project_id": p.project_id, "name": p.name,
@@ -272,7 +331,9 @@ class PlaygroundService:
             "cpu_limit": p.cpu_limit, "mem_limit_mb": p.mem_limit_mb,
             "allow_network": bool(p.allow_network),
             "ttl_hours": p.ttl_hours, "expires_at": p.expires_at,
-            "repos": p.repos or [], "error": p.error,
+            "repos": p.repos or [], "ports": p.ports or [],
+            "data_guard": bool(getattr(p, "data_guard", True)),
+            "error": p.error,
             "created_by": p.created_by,
             "created_at": p.created_at, "updated_at": p.updated_at,
             "last_used_at": p.last_used_at,

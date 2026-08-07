@@ -84,3 +84,27 @@ enforcement-mechanisme (fase 4/6/7 + Teams v1).
 2. **Toolrouting** — thread-binding + builtin shell/file-tools in de container.
 3. **FE** — scherm (lijst/detail/bestanden/publish) + chat-koppeling.
 4. **Terminal** (WebSocket/pty) + publisher-sidecar.
+
+## Addendum v1.1 (2026-08-07, na review Nick)
+
+- **Repos bij aanmaken**: kies bekende repositories uit de project-registry
+  (URL + token via diens Secret) óf geef een losse clone-URL met optioneel
+  token. Auth gaat als git http.extraHeader uit een env-var in de kortlevende
+  clone-helper; tokens worden nooit in argv gezet en NOOIT opgeslagen — de
+  playground-rij bewaart alleen {name, url, source, authenticated}.
+- **Services in de playground** (API's/scripts/MCP-servers, bijv. voor Fabric):
+  containers blijven draaien, dus achtergrondprocessen kunnen. Per playground
+  zijn `ports` op te geven; die worden op willekeurige localhost-poorten
+  gepubliceerd (poortmap zichtbaar in het detail). Alles blijft geïsoleerd —
+  bereikbaar op 127.0.0.1, nooit extern.
+- **Data-egress-guard** (per playground, default AAN): output die vanuit de
+  container richting het LLM gaat passeert services/playground/data_guard.py —
+  regelgebaseerd v1: bulk-records (CSV/JSON-lines), BSN's (11-proef), IBAN's,
+  e-mailbulk → INHOUD geblokkeerd met een instructie om metadata-gericht te
+  werken (schema's, kolomnamen, aantallen). Bewust géén cloud-LLM-classifier
+  (dat zou zelf een lek zijn); een lokale-model-classifier kan later als extra
+  laag bovenop deze harde ondergrens.
+- **Fase 2 gerealiseerd**: threads binden via PATCH (playground_id, gevalideerd
+  op het project), de ask-runner zet de uitvoeringscontext (contextvar), en
+  system__shell_exec routeert dan naar de container (host-scripts shell__* zijn
+  in een gebonden gesprek bewust onbereikbaar).

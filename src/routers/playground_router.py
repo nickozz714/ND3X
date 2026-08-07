@@ -49,13 +49,14 @@ async def create_playground(payload: Dict[str, Any], ctx=Depends(require_project
         mem_limit_mb=int(payload.get("mem_limit_mb") or 2048),
         allow_network=bool(payload.get("allow_network", True)),
         ttl_hours=int(payload.get("ttl_hours") or 24),
+        ports=payload.get("ports"),
+        data_guard=bool(payload.get("data_guard", True)),
     )
 
 
 @router.get("/{playground_id}")
-def get_playground(playground_id: str, ctx=Depends(require_project), db: Session = Depends(get_db)):
-    svc = _service(db)
-    return svc._to_dict(svc.get(playground_id, project_id=_project_of(ctx)))
+async def get_playground(playground_id: str, ctx=Depends(require_project), db: Session = Depends(get_db)):
+    return await _service(db).detail(playground_id, project_id=_project_of(ctx))
 
 
 @router.post("/{playground_id}/start")

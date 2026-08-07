@@ -108,7 +108,8 @@ def test_create_provisions_volume_clone_and_container(db):
     # De clone loopt via de helper (mét netwerk) — de agent-container zelf
     # draait zonder netwerk (allow_network=False).
     assert rt.calls[2][1]["allow_network"] is False
-    assert rt.calls[1][1]["cmd"][:2] == ["git", "clone"]
+    assert rt.calls[1][1]["cmd"][0] == "sh" and "git" in rt.calls[1][1]["cmd"][2]
+    assert rt.calls[1][1]["env"]["REPO_URL"] == "https://github.com/x/nd3x.git"
     # Lijst is project-gescoped.
     assert len(svc.list_for_project("p1")) == 1
     assert svc.list_for_project("ander") == []
@@ -201,3 +202,92 @@ def test_ttl_reaper_expires_due(db):
     assert db.get(Playground, pg["id"]).status == "expired"
     assert ("stop", "cid-123") in rt.calls
     assert asyncio.run(svc.expire_due()) == 0  # idempotent
+
+
+def test_repo_resolution_registry_and_url_with_auth(db, monkeypatch):
+    """Repos: bekende registry-repo (token via Secret) of losse URL+token. De
+    clone-helper krijgt auth via env (base64-header); tokens worden nooit op de
+    playground-rij opgeslagen."""
+    import base64
+    from models.repository import Repository
+
+    db.add(Repository(id=1, name="nd3x", remote_url="https://github.com/x/nd3x.git",
+                      credential_secret="gh-pat", project_id="p1"))
+    db.commit()
+    _project(db)
+
+    import services.secret_service as secret_mod
+    class _FakeSecrets:
+        def __init__(self, _db): pass
+        def get_value(self, name): return "PAT123" if name == "gh-pat" else None
+    monkeypatch.setattr(secret_mod, "SecretService", _FakeSecrets)
+
+    rt = FakeRuntime()
+    svc = _svc(db, rt)
+    out = asyncio.run(svc.create(
+        project_id="p1", name="S", org_id=1, created_by=1,
+        repos=[{"repository_id": 1},
+               {"url": "https://gitlab.com/y/tool.git", "token": "TOK9"},
+               {"url": "https://github.com/z/open.git"}],
+    ))
+    clones = [c[1] for c in rt.calls if c[0] == "ephemeral"]
+    assert len(clones) == 3
+    assert clones[0]["env"]["GIT_AUTH"] == base64.b64encode(b"x-access-token:PAT123").decode()
+    assert clones[1]["env"]["GIT_AUTH"] == base64.b64encode(b"x-access-token:TOK9").decode()
+    assert "GIT_AUTH" not in clones[2]["env"]
+    # Op de rij: herkomst-metadata, géén tokens.
+    assert out["repos"] == [
+        {"name": "nd3x", "url": "https://github.com/x/nd3x.git", "source": "registry", "authenticated": True},
+        {"name": "tool", "url": "https://gitlab.com/y/tool.git", "source": "url", "authenticated": True},
+        {"name": "open", "url": "https://github.com/z/open.git", "source": "url", "authenticated": False},
+    ]
+    assert "token" not in str(out["repos"])
+
+
+def test_thread_binding_validation(db, monkeypatch):
+    """Een thread kan alleen aan een playground van zijn EIGEN project gebonden
+    worden; ontbinden kan altijd."""
+    import repository.assistant_thread_repository as thread_repo_mod
+    import db.database as db_mod
+    from sqlalchemy.orm import sessionmaker
+    factory = sessionmaker(bind=db.get_bind())
+    monkeypatch.setattr(thread_repo_mod, "SessionLocal", factory)
+    monkeypatch.setattr(db_mod, "SessionLocal", factory)
+
+    from models.assistant_thread import AssistantThreadModel
+    from services.assistant_thread_service import AssistantThreadService
+
+    _project(db); _project(db, "p2")
+    pg = asyncio.run(_svc(db).create(project_id="p1", name="S", org_id=1, created_by=1))
+    db.add(AssistantThreadModel(id="t1", title="t", project_id="p1",
+                                created_at="2026-01-01", updated_at="2026-01-01"))
+    db.add(AssistantThreadModel(id="t2", title="t", project_id="p2",
+                                created_at="2026-01-01", updated_at="2026-01-01"))
+    db.commit()
+
+    svc = AssistantThreadService()
+    item = asyncio.run(svc.update_thread("t1", {"playground_id": pg["id"]}))
+    assert item["playground_id"] == pg["id"]
+    with pytest.raises(HTTPException):  # ander project → geweigerd
+        asyncio.run(svc.update_thread("t2", {"playground_id": pg["id"]}))
+    item = asyncio.run(svc.update_thread("t1", {"playground_id": None}))  # ontbinden
+    assert item["playground_id"] is None
+
+
+def test_data_guard_blocks_bulk_and_pii():
+    from services.playground.data_guard import guard_playground_output, inspect_output
+
+    # Bulk CSV-extract → geblokkeerd met metadata-instructie.
+    bulk = "\n".join(f"{i},Jan,Jansen,Hoofdstraat {i},Amsterdam" for i in range(80))
+    res = guard_playground_output({"exit_code": 0, "output": bulk, "truncated": False}, enabled=True)
+    assert res["guarded"] is True and "metadata" in res["output"]
+
+    # Meerdere geldige BSN's → geblokkeerd (111222333 haalt de 11-proef).
+    bsns = " ".join(["111222333"] * 6)
+    assert inspect_output(bsns)["allowed"] is False
+
+    # Gewone tool-output blijft ongemoeid; guard uit = doorlaten.
+    ok = guard_playground_output({"exit_code": 0, "output": "tests: 12 passed", "truncated": False}, enabled=True)
+    assert ok.get("guarded") is None and ok["output"] == "tests: 12 passed"
+    off = guard_playground_output({"exit_code": 0, "output": bulk, "truncated": False}, enabled=False)
+    assert off["output"] == bulk

@@ -144,12 +144,30 @@ class BuiltinMCPClient:
             command = (args or {}).get("command")
             if not command:
                 return _err("`command` is verplicht")
+            # Playground-gebonden run (fase 2): het commando draait IN de
+            # container — de host is dan bewust onbereikbaar. Output passeert de
+            # data-egress-guard voordat het richting het model gaat.
+            from services.playground.execution_context import active_playground_id
+            pg_id = active_playground_id()
+            if pg_id:
+                try:
+                    return _ok(await self._playground_exec(
+                        pg_id, command, timeout=float((args or {}).get("timeout") or 60)))
+                except Exception as err:
+                    return _err(str(err))
             try:
                 return _ok(await exec_command(command, timeout=float((args or {}).get("timeout") or 60)))
             except Exception as err:
                 return _err(str(err))
 
         if tool.startswith("shell__"):
+            # Host-specifieke scripts zijn in een playground-gebonden run bewust
+            # onbereikbaar — de uitvoeringscontext is de container.
+            from services.playground.execution_context import active_playground_id as _apid
+            if _apid():
+                return _err("Dit gesprek is aan een playground gekoppeld: host-scripts zijn "
+                            "hier niet beschikbaar. Gebruik system__shell_exec — dat draait "
+                            "in de playground-container.")
             return await self._run_script(tool[len("shell__"):], args or {})
 
         if internal_tool_registry.has_tool(tool):
@@ -161,6 +179,29 @@ class BuiltinMCPClient:
                 return _err(str(err))
 
         return _err(f"Onbekende builtin tool: '{tool}'")
+
+    async def _playground_exec(self, playground_id: str, command: str, *, timeout: float) -> Dict[str, Any]:
+        """Voer het shell-commando uit in de gebonden playground-container en
+        haal de output door de data-guard (klant-/bulkdata blijft binnen)."""
+        from db.database import SessionLocal
+        from services.playground.data_guard import guard_playground_output
+        from services.playground.playground_service import PlaygroundService
+        db = SessionLocal()
+        try:
+            svc = PlaygroundService(db)
+            p = svc.get(playground_id)
+            result = await svc.exec_command(playground_id, command, timeout=timeout)
+            guarded = guard_playground_output(result, enabled=bool(getattr(p, "data_guard", True)))
+            # Zelfde vorm als de host-executor zodat de agent niets merkt.
+            return {
+                "stdout": guarded.get("output") or "",
+                "stderr": "",
+                "returncode": guarded.get("exit_code", 0),
+                "playground_id": playground_id,
+                **({"data_guard": guarded.get("guard_reason")} if guarded.get("guarded") else {}),
+            }
+        finally:
+            db.close()
 
     async def _run_script(self, slug: str, args: Dict[str, str]) -> Dict[str, Any]:
         from repository.shell_script_repository import ShellScriptRepository

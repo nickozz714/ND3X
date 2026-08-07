@@ -174,6 +174,8 @@ class AssistantThreadRepository:
         project_id_provided: bool = False,
         category_id: Optional[str] = None,
         category_id_provided: bool = False,
+        playground_id: Optional[str] = None,
+        playground_id_provided: bool = False,
         status: Optional[str] = None,
         is_archived: Optional[bool] = None,
         metadata_: Optional[Dict[str, Any]] = None,
@@ -197,6 +199,9 @@ class AssistantThreadRepository:
 
                 if category_id_provided:
                     row.category_id = category_id
+
+                if playground_id_provided:
+                    row.playground_id = playground_id
 
                 if status is not None:
                     row.status = status
@@ -367,6 +372,7 @@ class AssistantThreadRepository:
             "summary": row.summary,
             "project_id": row.project_id,
             "category_id": getattr(row, "category_id", None),
+            "playground_id": getattr(row, "playground_id", None),
             "status": row.status,
             "is_archived": bool(row.is_archived),
             "metadata_": row.metadata_ or {},

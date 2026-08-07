@@ -37,8 +37,15 @@ class Playground(Base):
     ttl_hours: Mapped[int] = mapped_column(Integer, nullable=False, default=24)
     expires_at: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
-    # Repositories die bij aanmaak in /workspace zijn gecloond: [{name, url}].
+    # Repositories die bij aanmaak in /workspace zijn gecloond:
+    # [{name, url, source: registry|url, authenticated}] — tokens worden NOOIT opgeslagen.
     repos: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    # Container-poorten die op localhost gepubliceerd worden (voor API's/MCP-
+    # servers die geïsoleerd in de playground draaien): [8000, ...].
+    ports: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    # Data-egress-guard: container-output richting het LLM wordt gescreend op
+    # klant-/bulkdata (services/playground/data_guard.py). Default AAN.
+    data_guard: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     created_at: Mapped[str] = mapped_column(String(64), nullable=False)

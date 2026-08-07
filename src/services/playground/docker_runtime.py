@@ -79,9 +79,12 @@ class DockerRuntime:
         cpu_limit: float,
         mem_limit_mb: int,
         allow_network: bool,
+        ports: Optional[List[int]] = None,
     ) -> str:
         """Start de playground-container: idle proces, /workspace op het volume,
-        caps + no-new-privileges, GEEN host-mounts. Geeft de container-id terug."""
+        caps + no-new-privileges, GEEN host-mounts. `ports` publiceert
+        container-poorten op willekeurige localhost-poorten (API's/MCP-servers
+        die geïsoleerd in de playground draaien). Geeft de container-id terug."""
         args = [
             "run", "-d",
             "--name", name,
@@ -93,10 +96,26 @@ class DockerRuntime:
             "--network", "bridge" if allow_network else "none",
             "-v", f"{volume}:/workspace",
             "-w", "/workspace",
-            image,
-            "sleep", "infinity",
         ]
+        for port in (ports or []):
+            args += ["-p", f"127.0.0.1:0:{int(port)}"]
+        args += [image, "sleep", "infinity"]
         return await self._cli_ok(*args, timeout=180)
+
+    async def port_map(self, container_id: str) -> Dict[int, int]:
+        """{container_poort: host_poort} van de gepubliceerde poorten."""
+        code, out, _ = await self._run_cli("port", container_id, timeout=15)
+        mapping: Dict[int, int] = {}
+        if code != 0:
+            return mapping
+        for line in out.splitlines():
+            # "8000/tcp -> 127.0.0.1:55001"
+            try:
+                left, right = line.split("->")
+                mapping[int(left.split("/")[0].strip())] = int(right.rsplit(":", 1)[1])
+            except Exception:  # noqa: BLE001 — één rare regel is geen ramp
+                continue
+        return mapping
 
     async def run_ephemeral(
         self,

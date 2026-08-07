@@ -175,6 +175,26 @@ class AssistantThreadService:
             if cat["project_id"] != target_project:
                 raise HTTPException(status_code=400, detail="Category belongs to another project")
 
+        playground_id = data.get("playground_id") if "playground_id" in data else None
+        if playground_id:
+            # Fase 2: binding = harde uitvoeringscontext. De playground moet
+            # bestaan en bij het project van de thread horen.
+            from db.database import SessionLocal as _SL
+            from models.playground import Playground as _PG
+            _db = _SL()
+            try:
+                pg = _db.get(_PG, str(playground_id))
+                if not pg:
+                    raise HTTPException(status_code=404, detail="Playground not found")
+                current = await self.repository.get_thread(thread_id)
+                thread_project = (project_id if "project_id" in data
+                                  else (current or {}).get("project_id"))
+                if thread_project and pg.project_id != thread_project:
+                    raise HTTPException(status_code=400,
+                                        detail="Playground hoort bij een ander project")
+            finally:
+                _db.close()
+
         item = await self.repository.update_thread(
             thread_id=thread_id,
             title=data.get("title") if "title" in data else None,
@@ -182,6 +202,8 @@ class AssistantThreadService:
             project_id_provided=("project_id" in data),
             category_id=category_id,
             category_id_provided=("category_id" in data),
+            playground_id=playground_id,
+            playground_id_provided=("playground_id" in data),
             status=data.get("status") if "status" in data else None,
             is_archived=data.get("is_archived") if "is_archived" in data else None,
             metadata_=data.get("metadata") or data.get("metadata_") if ("metadata" in data or "metadata_" in data) else None,

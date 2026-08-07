@@ -711,6 +711,26 @@ class AskJobService:
                 extra=mapped,
             )
 
+        # Playground-binding (fase 2): is deze thread aan een playground
+        # gekoppeld, dan zet de contextvar de uitvoeringscontext voor de hele
+        # run — de builtin shell/file-tools routeren dan naar de container.
+        # asyncio.create_task kopieert de context, dus parallelle runs kruisen niet.
+        try:
+            from db.database import SessionLocal as _SL
+            from models.assistant_thread import AssistantThreadModel as _Thread
+            _db = _SL()
+            try:
+                _row = _db.get(_Thread, thread_id)
+                _pg_id = getattr(_row, "playground_id", None) if _row else None
+            finally:
+                _db.close()
+            if _pg_id:
+                from services.playground.execution_context import set_active_playground
+                set_active_playground(str(_pg_id))
+                payload["_playground_id"] = str(_pg_id)
+        except Exception:  # noqa: BLE001 — binding-resolve mag een turn nooit breken
+            pass
+
         # Cross-worker cancel: with RUNTIME_WORKERS > 1 the cancel request may hit a
         # different process than the one running this task, so the in-process
         # task.cancel() can't reach it. A watcher polls the shared status.json and
