@@ -100,6 +100,52 @@ def create_org(body: OrgCreate, ctx=Depends(require_org), db: Session = Depends(
     return {"id": org.id, "name": org.name, "slug": org.slug}
 
 
+class OrgUpdate(BaseModel):
+    name: Optional[str] = None
+
+
+@router.patch("")
+def update_org(body: OrgUpdate, ctx=Depends(require_org), db: Session = Depends(get_db)):
+    """Rename the active organization (owner only)."""
+    if ctx.org_role != "owner":
+        raise HTTPException(status_code=403, detail="Org owner only")
+    org = db.get(Organization, ctx.org_id)
+    if not org:
+        raise HTTPException(status_code=404, detail="Organization not found")
+    if body.name is not None:
+        name = body.name.strip()
+        if not name:
+            raise HTTPException(status_code=400, detail="Name is required")
+        org.name = name
+    db.commit()
+    return {"id": org.id, "name": org.name, "slug": org.slug}
+
+
+@router.delete("")
+def deactivate_org(ctx=Depends(require_org), db: Session = Depends(get_db)):
+    """Deactivate (soft-delete) the active organization — owner only. Content is
+    kept; the org disappears from switchers and can be reactivated server-side.
+    Refused when it is the caller's ONLY org (lockout guard)."""
+    if ctx.org_role != "owner":
+        raise HTTPException(status_code=403, detail="Org owner only")
+    other_orgs = (
+        db.query(OrgMembership)
+        .join(Organization, Organization.id == OrgMembership.org_id)
+        .filter(OrgMembership.user_id == ctx.user_id,
+                OrgMembership.org_id != ctx.org_id,
+                Organization.is_active.is_(True))
+        .count()
+    )
+    if other_orgs == 0:
+        raise HTTPException(status_code=400, detail="Cannot deactivate your only organization")
+    org = db.get(Organization, ctx.org_id)
+    if not org:
+        raise HTTPException(status_code=404, detail="Organization not found")
+    org.is_active = False
+    db.commit()
+    return {"deactivated": True, "id": org.id}
+
+
 @router.get("/members")
 def list_members(ctx=Depends(require_org), db: Session = Depends(get_db)):
     ms = db.query(OrgMembership).filter(OrgMembership.org_id == ctx.org_id).order_by(OrgMembership.id).all()
@@ -170,6 +216,38 @@ def remove_member(user_id: int, ctx=Depends(require_org), db: Session = Depends(
     return {"removed": True}
 
 
+# ── invites ───────────────────────────────────────────────────────────────────
+
+@router.get("/invites")
+def list_invites(ctx=Depends(require_org), db: Session = Depends(get_db)):
+    """Pending (not yet accepted) invites for this org — admin overview."""
+    _require_org_admin(ctx)
+    rows = (
+        db.query(OrgInvite)
+        .filter(OrgInvite.org_id == ctx.org_id, OrgInvite.accepted_at.is_(None))
+        .order_by(OrgInvite.created_at.desc())
+        .all()
+    )
+    return [{
+        "id": i.id, "email": i.email, "role": i.role,
+        "created_at": i.created_at.isoformat() if i.created_at else None,
+        "expires_at": i.expires_at.isoformat() if i.expires_at else None,
+    } for i in rows]
+
+
+@router.delete("/invites/{invite_id}")
+def revoke_invite(invite_id: int, ctx=Depends(require_org), db: Session = Depends(get_db)):
+    _require_org_admin(ctx)
+    inv = db.query(OrgInvite).filter(OrgInvite.id == invite_id,
+                                     OrgInvite.org_id == ctx.org_id).first()
+    if not inv:
+        raise HTTPException(status_code=404, detail="Invite not found")
+    if inv.accepted_at is not None:
+        raise HTTPException(status_code=409, detail="Invite already accepted")
+    db.delete(inv); db.commit()
+    return {"revoked": True}
+
+
 # ── teams ─────────────────────────────────────────────────────────────────────
 
 class TeamIn(BaseModel):
@@ -196,6 +274,44 @@ def create_team(body: TeamIn, ctx=Depends(require_org), db: Session = Depends(ge
     t = Team(org_id=ctx.org_id, name=body.name.strip(), description=body.description)
     db.add(t); db.commit(); db.refresh(t)
     return {"id": t.id, "name": t.name}
+
+
+class TeamUpdate(BaseModel):
+    name: Optional[str] = None
+    description: Optional[str] = None
+
+
+@router.patch("/teams/{team_id}")
+def update_team(team_id: int, body: TeamUpdate, ctx=Depends(require_org), db: Session = Depends(get_db)):
+    _require_org_admin(ctx)
+    t = db.query(Team).filter(Team.id == team_id, Team.org_id == ctx.org_id).first()
+    if not t:
+        raise HTTPException(status_code=404, detail="Team not found")
+    if body.name is not None:
+        name = body.name.strip()
+        if not name:
+            raise HTTPException(status_code=400, detail="Name is required")
+        clash = db.query(Team).filter(Team.org_id == ctx.org_id, Team.name == name,
+                                      Team.id != team_id).first()
+        if clash:
+            raise HTTPException(status_code=409, detail="Team name already exists")
+        t.name = name
+    if body.description is not None:
+        t.description = body.description
+    db.commit()
+    return {"id": t.id, "name": t.name, "description": t.description}
+
+
+@router.delete("/teams/{team_id}")
+def delete_team(team_id: int, ctx=Depends(require_org), db: Session = Depends(get_db)):
+    """Delete a team (memberships included; users themselves are untouched)."""
+    _require_org_admin(ctx)
+    t = db.query(Team).filter(Team.id == team_id, Team.org_id == ctx.org_id).first()
+    if not t:
+        raise HTTPException(status_code=404, detail="Team not found")
+    db.query(TeamMembership).filter(TeamMembership.team_id == team_id).delete()
+    db.delete(t); db.commit()
+    return {"removed": True}
 
 
 class TeamMemberIn(BaseModel):

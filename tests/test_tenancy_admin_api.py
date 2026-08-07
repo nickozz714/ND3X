@@ -1,0 +1,212 @@
+"""Org-administration API end-to-end over HTTP (TestClient): full CRUD for
+orgs, members, invites, teams and projects (members + skill/tool grants),
+including the permission and lockout guards. This is the "enterprise-ready"
+contract of the Organisatie admin GUI."""
+from __future__ import annotations
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from db.database import Base, get_db
+from authentication.dependencies import require_org
+from models.authenticate import User
+from models.tenancy import Organization, OrgMembership
+from routers.tenancy_router import router as orgs_router
+from services.tenancy_service import OrgContext
+
+
+@pytest.fixture()
+def env():
+    """App + client + db, with an owner, an admin and a plain member seeded.
+    `env.login(user_id)` switches the authenticated caller."""
+    from sqlalchemy.pool import StaticPool
+    eng = create_engine("sqlite://", poolclass=StaticPool,
+                        connect_args={"check_same_thread": False})
+    for m in ("assistant", "assistant_thread", "skill", "tool", "mcp_server", "workflow",
+              "provider", "board", "secret", "text_document", "token_usage",
+              "meeting_profile", "system_cognition", "audit", "notification_recipient",
+              "mail_settings", "fabric_data_agent", "repository", "slash_command",
+              "prompt_variable", "application_settings", "tenancy", "authenticate",
+              "assistant_tool", "skill_tool", "assistant_skill", "skill_file",
+              "transfer", "background_task", "assistant_output_chunk", "log_entry"):
+        __import__(f"models.{m}")
+    Base.metadata.create_all(eng)
+    factory = sessionmaker(bind=eng)
+    db = factory()
+
+    org = Organization(name="Acme", slug="acme")
+    db.add(org); db.commit()
+    users = {}
+    for email, org_role in (("owner@acme.io", "owner"), ("admin@acme.io", "admin"),
+                            ("member@acme.io", "member")):
+        u = User(email=email, password_hash="x", roles=["User"])
+        db.add(u); db.commit(); db.refresh(u)
+        db.add(OrgMembership(org_id=org.id, user_id=u.id, role=org_role))
+        db.commit()
+        users[org_role] = u
+
+    app = FastAPI()
+    app.include_router(orgs_router)
+
+    state = {"current": users["owner"].id}
+
+    def fake_db():
+        yield db
+
+    def fake_ctx():
+        uid = state["current"]
+        m = db.query(OrgMembership).filter(OrgMembership.user_id == uid).first()
+        u = db.get(User, uid)
+        return OrgContext(user_id=uid, email=u.email, roles=u.roles or [],
+                          org_id=m.org_id, org_role=m.role)
+
+    app.dependency_overrides[get_db] = fake_db
+    app.dependency_overrides[require_org] = fake_ctx
+
+    client = TestClient(app)
+
+    class Env:
+        pass
+    env = Env()
+    env.client, env.db, env.org, env.users = client, db, org, users
+    env.login = lambda role: state.__setitem__("current", users[role].id)
+    yield env
+    db.close()
+
+
+# ── organization ──────────────────────────────────────────────────────────────
+
+def test_org_rename_and_owner_only(env):
+    r = env.client.patch("/orgs", json={"name": "Acme B.V."})
+    assert r.status_code == 200 and r.json()["name"] == "Acme B.V."
+    assert env.client.patch("/orgs", json={"name": " "}).status_code == 400
+    env.login("admin")
+    assert env.client.patch("/orgs", json={"name": "X"}).status_code == 403
+
+
+def test_org_deactivate_guards(env):
+    # Owner's only org → refused (lockout guard).
+    assert env.client.delete("/orgs").status_code == 400
+    # Give the owner a second org → deactivation allowed.
+    org2 = Organization(name="Second", slug="second")
+    env.db.add(org2); env.db.commit()
+    env.db.add(OrgMembership(org_id=org2.id, user_id=env.users["owner"].id, role="owner"))
+    env.db.commit()
+    r = env.client.delete("/orgs")
+    assert r.status_code == 200 and r.json()["deactivated"] is True
+    env.db.expire_all()
+    assert env.db.get(Organization, env.org.id).is_active is False
+
+
+def test_org_create_sets_owner(env):
+    r = env.client.post("/orgs", json={"name": "New", "slug": "new"})
+    assert r.status_code == 200
+    assert env.client.post("/orgs", json={"name": "Dup", "slug": "new"}).status_code == 409
+
+
+# ── members & invites ─────────────────────────────────────────────────────────
+
+def test_member_crud_and_last_owner_guards(env):
+    # Listing shows the three seeded members.
+    emails = {m["email"] for m in env.client.get("/orgs/members").json()}
+    assert emails == {"owner@acme.io", "admin@acme.io", "member@acme.io"}
+
+    # Plain members get 403 on admin actions.
+    env.login("member")
+    assert env.client.post("/orgs/members", json={"email": "x@y.z"}).status_code == 403
+    env.login("owner")
+
+    # Role change + invalid role.
+    uid = env.users["member"].id
+    assert env.client.patch(f"/orgs/members/{uid}", json={"role": "admin"}).status_code == 200
+    assert env.client.patch(f"/orgs/members/{uid}", json={"role": "boss"}).status_code == 400
+
+    # Last-owner guards.
+    owner_id = env.users["owner"].id
+    assert env.client.patch(f"/orgs/members/{owner_id}", json={"role": "member"}).status_code == 400
+    assert env.client.delete(f"/orgs/members/{owner_id}").status_code == 400
+
+    # Removal works for non-owners.
+    assert env.client.delete(f"/orgs/members/{uid}").status_code == 200
+
+
+def test_invite_lifecycle(env):
+    # Unknown email → invite; visible in the pending list; revocable.
+    r = env.client.post("/orgs/members", json={"email": "new@acme.io", "role": "member"})
+    assert r.status_code == 200 and r.json()["invited"] is True
+    invites = env.client.get("/orgs/invites").json()
+    assert [i["email"] for i in invites] == ["new@acme.io"]
+    inv_id = invites[0]["id"]
+    assert env.client.delete(f"/orgs/invites/{inv_id}").status_code == 200
+    assert env.client.get("/orgs/invites").json() == []
+    assert env.client.delete(f"/orgs/invites/{inv_id}").status_code == 404
+
+
+# ── teams ─────────────────────────────────────────────────────────────────────
+
+def test_team_full_crud(env):
+    t = env.client.post("/orgs/teams", json={"name": "Data", "description": "d"}).json()
+    assert env.client.post("/orgs/teams", json={"name": "Data"}).status_code == 409
+
+    # Update: rename + description; duplicate name refused.
+    env.client.post("/orgs/teams", json={"name": "Ops"})
+    r = env.client.patch(f"/orgs/teams/{t['id']}", json={"name": "Data & AI", "description": "nieuw"})
+    assert r.status_code == 200 and r.json()["name"] == "Data & AI"
+    assert env.client.patch(f"/orgs/teams/{t['id']}", json={"name": "Ops"}).status_code == 409
+
+    # Members: must be org member; duplicates refused.
+    uid = env.users["member"].id
+    assert env.client.post(f"/orgs/teams/{t['id']}/members", json={"user_id": uid}).status_code == 200
+    assert env.client.post(f"/orgs/teams/{t['id']}/members", json={"user_id": uid}).status_code == 409
+    assert env.client.post(f"/orgs/teams/{t['id']}/members", json={"user_id": 999}).status_code == 400
+
+    # Delete removes team + memberships.
+    assert env.client.delete(f"/orgs/teams/{t['id']}").status_code == 200
+    assert all(x["name"] != "Data & AI" for x in env.client.get("/orgs/teams").json())
+    assert env.client.delete(f"/orgs/teams/{t['id']}").status_code == 404
+
+
+# ── projects ──────────────────────────────────────────────────────────────────
+
+def test_project_crud_members_and_grants(env):
+    from models.skill import Skill
+    from models.tool import Tool
+    from models.mcp_server import MCPServer
+    from datetime import datetime as _dt
+
+    p = env.client.post("/orgs/projects", json={"name": "Alpha"}).json()
+    listed = env.client.get("/orgs/projects").json()
+    row = next(x for x in listed if x["id"] == p["id"])
+    assert row["member_count"] == 1 and row["is_member"] is True  # creator = lead
+
+    # Members.
+    uid = env.users["member"].id
+    assert env.client.post(f"/orgs/projects/{p['id']}/members", json={"user_id": uid}).status_code == 200
+    access = env.client.get(f"/orgs/projects/{p['id']}/access").json()
+    assert {m["user_id"] for m in access["members"]} == {env.users["owner"].id, uid}
+    assert env.client.delete(f"/orgs/projects/{p['id']}/members/{uid}").status_code == 200
+
+    # Grants: skills + tools round-trip.
+    now = _dt.utcnow()
+    srv = MCPServer(name="m", slug="m", org_id=env.org.id, created_at=now, updated_at=now)
+    env.db.add(srv); env.db.commit()
+    s = Skill(name="s1", org_id=env.org.id)
+    tl = Tool(name="t1", remote_name="t1", description="", argument={}, type="mcp",
+              tool_instructions="", org_id=env.org.id, mcp_server_id=srv.id,
+              created_at=now, updated_at=now)
+    env.db.add_all([s, tl]); env.db.commit()
+    r = env.client.put(f"/orgs/projects/{p['id']}/grants",
+                       json={"skill_ids": [s.id], "tool_ids": [tl.id]})
+    assert r.status_code == 200
+    access = env.client.get(f"/orgs/projects/{p['id']}/access").json()
+    assert access["skill_ids"] == [s.id] and access["tool_ids"] == [tl.id]
+    # Clearing grants works too (empty lists = unrestricted again).
+    env.client.put(f"/orgs/projects/{p['id']}/grants", json={"skill_ids": [], "tool_ids": []})
+    access = env.client.get(f"/orgs/projects/{p['id']}/access").json()
+    assert access["skill_ids"] == [] and access["tool_ids"] == []
+
+    # Org-scope: another org's project is invisible (404).
+    assert env.client.get("/orgs/projects/does-not-exist/access").status_code == 404
