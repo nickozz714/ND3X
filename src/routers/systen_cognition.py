@@ -18,8 +18,17 @@ query_service = SystemCognitionQueryService()
 
 
 @router.get("/overview")
-async def get_system_cognition_overview():
-    return await query_service.get_overview()
+async def get_system_cognition_overview(
+    project_id: Optional[str] = Query(default=None),
+    project_only: bool = Query(default=False),
+    ctx=Depends(require_project),
+):
+    # Counters follow the same project scoping as the listings, so the numbers
+    # always match what the view below them shows.
+    return await query_service.get_overview(
+        project_id=_effective_project(project_id, ctx),
+        project_only=project_only,
+    )
 
 
 # Phase 7: cognition follows the workspace — the listings default to the ACTIVE
