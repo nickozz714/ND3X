@@ -243,23 +243,38 @@ class ProjectIn(BaseModel):
 
 @router.get("/projects")
 def list_projects(ctx=Depends(require_org), db: Session = Depends(get_db)):
-    """This org's projects, with member/grant counts for the admin overview."""
-    from models.assistant_thread import AssistantProjectModel
+    """This org's projects, with member/grant/thread counts for the admin
+    overview and the topbar switcher. Visibility (phase 7): an org admin sees
+    EVERY project; a regular member sees the shared projects plus their OWN
+    personal project — not other people's personal workspaces."""
+    from models.assistant_thread import AssistantProjectModel, AssistantThreadModel
+    is_admin = ctx.org_role in ("owner", "admin")
     rows = (
         db.query(AssistantProjectModel)
         .filter((AssistantProjectModel.org_id == ctx.org_id) | (AssistantProjectModel.org_id.is_(None)))
         .order_by(AssistantProjectModel.name)
         .all()
     )
+    my_projects = {
+        m.project_id for m in
+        db.query(ProjectMember).filter(ProjectMember.user_id == ctx.user_id).all()
+    }
     out = []
     for pr in rows:
+        is_personal = getattr(pr, "domain", None) == "personal"
+        if is_personal and not is_admin and pr.id not in my_projects:
+            continue
         members = db.query(ProjectMember).filter(ProjectMember.project_id == pr.id).count()
         grants = db.query(ProjectSkill).filter(ProjectSkill.project_id == pr.id).count()
+        threads = db.query(AssistantThreadModel).filter(AssistantThreadModel.project_id == pr.id).count()
         out.append({
             "id": pr.id, "name": pr.name, "description": pr.description,
+            "domain": getattr(pr, "domain", None),
             "status": getattr(pr, "status", "active"),
             "is_archived": bool(getattr(pr, "is_archived", False)),
             "member_count": members, "grant_count": grants,
+            "thread_count": threads,
+            "is_member": pr.id in my_projects,
         })
     return out
 

@@ -184,6 +184,54 @@ def test_folder_project_migration_dry_run_and_apply(db, monkeypatch):
     assert db.query(ThreadCategoryModel).count() == 1
 
 
+def test_project_listing_visibility_and_counts(db):
+    """Org admins see every project; members see shared projects + their OWN
+    personal project, not other people's personal workspaces."""
+    from models.assistant_thread import AssistantProjectModel
+    from models.tenancy import Organization, ProjectMember
+    from routers.tenancy_router import list_projects
+
+    class _Ctx:
+        def __init__(self, user_id, org_id, org_role):
+            self.user_id, self.org_id, self.org_role = user_id, org_id, org_role
+
+    org = Organization(name="A", slug="a")
+    db.add(org); db.commit()
+    shared = AssistantProjectModel(id="shared", name="Shared", org_id=org.id,
+                                   created_at="2026-01-01", updated_at="2026-01-01")
+    p_own = AssistantProjectModel(id="p-own", name="Persoonlijk", domain="personal",
+                                  org_id=org.id, created_at="2026-01-01", updated_at="2026-01-01")
+    p_other = AssistantProjectModel(id="p-other", name="Persoonlijk", domain="personal",
+                                    org_id=org.id, created_at="2026-01-01", updated_at="2026-01-01")
+    db.add_all([shared, p_own, p_other]); db.commit()
+    db.add_all([ProjectMember(project_id="p-own", user_id=1, role="lead"),
+                ProjectMember(project_id="p-other", user_id=2, role="lead")])
+    _thread(db, "t1", project_id="shared")
+    db.commit()
+
+    admin_view = {p["id"] for p in list_projects(_Ctx(1, org.id, "admin"), db)}
+    assert admin_view == {"shared", "p-own", "p-other"}      # admin ziet alles
+
+    member_view = list_projects(_Ctx(1, org.id, "member"), db)
+    assert {p["id"] for p in member_view} == {"shared", "p-own"}  # niet andermans persoonlijk
+    shared_row = next(p for p in member_view if p["id"] == "shared")
+    assert shared_row["thread_count"] == 1 and shared_row["domain"] is None
+    own_row = next(p for p in member_view if p["id"] == "p-own")
+    assert own_row["domain"] == "personal" and own_row["is_member"] is True
+
+
+def test_personal_project_cannot_be_deleted(db):
+    from services.assistant_project_service import AssistantProjectService
+    from models.assistant_thread import AssistantProjectModel
+    p = AssistantProjectModel(id="pp", name="Persoonlijk", domain="personal",
+                              created_at="2026-01-01", updated_at="2026-01-01")
+    db.add(p); db.commit()
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(AssistantProjectService().delete("pp"))
+    assert exc.value.status_code == 400
+    assert db.get(AssistantProjectModel, "pp") is not None
+
+
 def test_delete_category_keeps_threads(db):
     from models.assistant_thread import AssistantThreadModel
     from services.thread_category_service import ThreadCategoryService

@@ -49,6 +49,11 @@ class AssistantProjectService:
         )
 
     async def delete(self, project_id: str, *, delete_threads: bool = True, delete_memories: bool = False) -> Dict[str, Any]:
+        # Phase 7: a personal project is the user's default workspace — there is
+        # no project-less state, so deleting it would strand the user.
+        current = await self.repository.get(project_id)
+        if current and current.get("domain") == "personal":
+            raise HTTPException(status_code=400, detail="A personal project cannot be deleted")
         counts = await self.repository.delete_project(
             project_id=project_id,
             delete_threads=delete_threads,
