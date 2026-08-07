@@ -298,6 +298,35 @@ async def migrate_folder_projects_to_categories(db: Session) -> None:
         log.infox("Folder-project migratie voltooid", converted=converted)
 
 
+async def backfill_cognition_project_ids(db: Session) -> None:
+    """Phase 7 follow-up: thread-scoped cognition rows historically carried NO
+    project_id (only the thread), so the project-scoped cognition view showed
+    nothing. Fill the ORIGIN project from the owning thread — cognition thread
+    ids are "cognition_<thread_id>", so the join strips that prefix. Idempotent
+    (only NULLs are filled); global-scope rows stay project-less by design;
+    rows whose thread no longer exists remain NULL (shown as unattributed)."""
+    filled = 0
+    for table in ("system_memories", "system_beliefs", "system_curiosity_jobs"):
+        try:
+            res = db.execute(text(
+                f"UPDATE {table} SET project_id = ("
+                "  SELECT t.project_id FROM assistant_threads t"
+                f"  WHERE t.id = REPLACE({table}.thread_id, 'cognition_', '')"
+                ") WHERE project_id IS NULL AND thread_id IS NOT NULL"
+                "  AND (scope IS NULL OR scope != 'global')"
+                "  AND EXISTS (SELECT 1 FROM assistant_threads t2"
+                f"    WHERE t2.id = REPLACE({table}.thread_id, 'cognition_', '')"
+                "      AND t2.project_id IS NOT NULL)"
+            ))
+            filled += res.rowcount or 0
+            db.commit()
+        except Exception as exc:  # noqa: BLE001 — best-effort, never block boot
+            db.rollback()
+            log.warningx("Cognition project-backfill overgeslagen", table=table, error=str(exc))
+    if filled:
+        log.infox("Cognition project-backfill voltooid", rows=filled)
+
+
 async def ensure_user_roles_column(db: Session) -> None:
     inspector = inspect(db.bind)
     cols = {c["name"] for c in inspector.get_columns("users")}
@@ -824,6 +853,8 @@ async def run_bootstrap(db: Session) -> None:
     # Phase 7: legacy chat-folder projects → categories (dry-run unless
     # FOLDER_PROJECT_MIGRATION_APPLY=true).
     await migrate_folder_projects_to_categories(db)
+    # Phase 7 follow-up: attribute thread-scoped cognition to its origin project.
+    await backfill_cognition_project_ids(db)
     await ensure_user_roles_column(db)
     await ensure_message_important_column(db)
     await ensure_message_steps_column(db)

@@ -93,7 +93,13 @@ class SystemCognitionQueryService:
                 )
 
                 if project_id:
-                    filters.append(MemoryModel.project_id == project_id)
+                    # Project view = this project's rows PLUS project-less rows
+                    # (global scope + legacy/orphaned) — nothing becomes
+                    # invisible; other projects' rows stay hidden. Phase 7.
+                    filters.append(
+                        (MemoryModel.project_id == project_id)
+                        | (MemoryModel.project_id.is_(None))
+                    )
 
                 for f in filters:
                     stmt = stmt.where(f)
@@ -243,7 +249,11 @@ class SystemCognitionQueryService:
                 if thread_id:
                     filters.append(BeliefModel.thread_id == thread_id)
                 if project_id:
-                    filters.append(BeliefModel.project_id == project_id)
+                    # Project view incl. project-less rows (global/legacy) — phase 7.
+                    filters.append(
+                        (BeliefModel.project_id == project_id)
+                        | (BeliefModel.project_id.is_(None))
+                    )
 
                 log.debugx(
                     "Belief query filters opgebouwd",
@@ -385,7 +395,11 @@ class SystemCognitionQueryService:
                     filters.append(CuriosityJobModel.thread_id == thread_id)
 
                 if project_id:
-                    filters.append(CuriosityJobModel.project_id == project_id)
+                    # Project view incl. project-less rows (global/legacy) — phase 7.
+                    filters.append(
+                        (CuriosityJobModel.project_id == project_id)
+                        | (CuriosityJobModel.project_id.is_(None))
+                    )
 
                 if scope:
                     filters.append(CuriosityJobModel.scope == scope)
