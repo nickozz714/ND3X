@@ -22,6 +22,7 @@ class SystemCognitionQueryService:
         scope: Optional[str] = None,
         thread_id: Optional[str] = None,
         project_id: Optional[str] = None,
+        project_only: bool = False,
         limit: int = 50,
         offset: int = 0,
     ) -> Dict[str, Any]:
@@ -93,13 +94,16 @@ class SystemCognitionQueryService:
                 )
 
                 if project_id:
-                    # Project view = this project's rows PLUS project-less rows
-                    # (global scope + legacy/orphaned) — nothing becomes
-                    # invisible; other projects' rows stay hidden. Phase 7.
-                    filters.append(
-                        (MemoryModel.project_id == project_id)
-                        | (MemoryModel.project_id.is_(None))
-                    )
+                    # Project view: this project's rows; with project_only the
+                    # project-less rows (global scope) are hidden, otherwise
+                    # they are included so nothing becomes invisible. Phase 7.
+                    if project_only:
+                        filters.append(MemoryModel.project_id == project_id)
+                    else:
+                        filters.append(
+                            (MemoryModel.project_id == project_id)
+                            | (MemoryModel.project_id.is_(None))
+                        )
 
                 for f in filters:
                     stmt = stmt.where(f)
@@ -172,6 +176,7 @@ class SystemCognitionQueryService:
         scope: Optional[str] = None,
         thread_id: Optional[str] = None,
         project_id: Optional[str] = None,
+        project_only: bool = False,
         limit: int = 50,
         offset: int = 0,
     ) -> Dict[str, Any]:
@@ -249,11 +254,16 @@ class SystemCognitionQueryService:
                 if thread_id:
                     filters.append(BeliefModel.thread_id == thread_id)
                 if project_id:
-                    # Project view incl. project-less rows (global/legacy) — phase 7.
-                    filters.append(
-                        (BeliefModel.project_id == project_id)
-                        | (BeliefModel.project_id.is_(None))
-                    )
+                    # Project view: this project's rows; with project_only the
+                    # project-less rows (global scope) are hidden, otherwise
+                    # they are included so nothing becomes invisible. Phase 7.
+                    if project_only:
+                        filters.append(BeliefModel.project_id == project_id)
+                    else:
+                        filters.append(
+                            (BeliefModel.project_id == project_id)
+                            | (BeliefModel.project_id.is_(None))
+                        )
 
                 log.debugx(
                     "Belief query filters opgebouwd",
@@ -328,6 +338,7 @@ class SystemCognitionQueryService:
         depth: Optional[str] = None,
         thread_id: Optional[str] = None,
         project_id: Optional[str] = None,
+        project_only: bool = False,
         scope: Optional[str] = None,
         limit: int = 50,
         offset: int = 0,
@@ -395,11 +406,16 @@ class SystemCognitionQueryService:
                     filters.append(CuriosityJobModel.thread_id == thread_id)
 
                 if project_id:
-                    # Project view incl. project-less rows (global/legacy) — phase 7.
-                    filters.append(
-                        (CuriosityJobModel.project_id == project_id)
-                        | (CuriosityJobModel.project_id.is_(None))
-                    )
+                    # Project view: this project's rows; with project_only the
+                    # project-less rows (global scope) are hidden, otherwise
+                    # they are included so nothing becomes invisible. Phase 7.
+                    if project_only:
+                        filters.append(CuriosityJobModel.project_id == project_id)
+                    else:
+                        filters.append(
+                            (CuriosityJobModel.project_id == project_id)
+                            | (CuriosityJobModel.project_id.is_(None))
+                        )
 
                 if scope:
                     filters.append(CuriosityJobModel.scope == scope)

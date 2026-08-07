@@ -126,3 +126,47 @@ def test_project_listing_shows_project_plus_unattributed(db):
     assert ids == {"m-a", "m-global"}          # eigen project + global; pB niet
     total_all = asyncio.run(SystemCognitionQueryService().list_memories())
     assert total_all["total"] == 3             # zonder filter blijft alles zichtbaar
+
+
+def test_orphan_adoption_and_project_only_filter(db):
+    """Niet-attribueerbare legacy rijen worden geadopteerd in het persoonlijke
+    project van de org-owner; met project_only verdwijnen project-loze (globale)
+    rijen uit de projectweergave — projectwissel verandert dan echt het beeld."""
+    from db.bootstrap import (
+        backfill_cognition_project_ids,
+        ensure_default_organization,
+        ensure_personal_projects,
+    )
+    from models.authenticate import User
+    from models.system_cognition import MemoryModel
+    from models.assistant_thread import AssistantProjectModel
+    from services.system_cognition.system_cognition_query_service import (
+        SystemCognitionQueryService,
+    )
+
+    owner = User(email="own@b.c", password_hash="x", roles=["Admin"])
+    db.add(owner); db.commit()
+    asyncio.run(ensure_default_organization(db))
+    asyncio.run(ensure_personal_projects(db))
+    db.expire_all()
+    personal = db.query(AssistantProjectModel).filter(
+        AssistantProjectModel.domain == "personal").one()
+
+    _memory(db, "m-orphan", scope="thread", thread_id="cognition_weg")  # thread weg
+    _memory(db, "m-global", scope="global")
+
+    asyncio.run(backfill_cognition_project_ids(db))
+    db.expire_all()
+    assert db.get(MemoryModel, "m-orphan").project_id == personal.id  # geadopteerd
+    assert db.get(MemoryModel, "m-global").project_id is None         # global blijft
+
+    svc = SystemCognitionQueryService()
+    _project(db, "ander")
+    # Strikte projectweergave: 'ander' is leeg (global verborgen), Persoonlijk vol.
+    res = asyncio.run(svc.list_memories(project_id="ander", project_only=True))
+    assert res["total"] == 0
+    res = asyncio.run(svc.list_memories(project_id=personal.id, project_only=True))
+    assert {m["id"] for m in res["items"]} == {"m-orphan"}
+    # Met globale kennis erbij verschijnt m-global in elke projectweergave.
+    res = asyncio.run(svc.list_memories(project_id="ander", project_only=False))
+    assert {m["id"] for m in res["items"]} == {"m-global"}

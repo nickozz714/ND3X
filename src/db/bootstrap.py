@@ -323,8 +323,40 @@ async def backfill_cognition_project_ids(db: Session) -> None:
         except Exception as exc:  # noqa: BLE001 — best-effort, never block boot
             db.rollback()
             log.warningx("Cognition project-backfill overgeslagen", table=table, error=str(exc))
-    if filled:
-        log.infox("Cognition project-backfill voltooid", rows=filled)
+
+    # Step 2 — remaining non-global rows whose thread is gone (deleted threads,
+    # pre-project history) are ADOPTED into the org owner's personal project,
+    # mirroring the phase-6 adoption of project-less content. After this the
+    # only project-less cognition is global scope — so switching projects
+    # actually changes what the cognition view shows.
+    from models.assistant_thread import AssistantProjectModel
+    from models.tenancy import OrgMembership, ProjectMember
+    adopted = 0
+    for m in db.query(OrgMembership).filter(OrgMembership.role == "owner").all():
+        personal = (
+            db.query(AssistantProjectModel)
+            .join(ProjectMember, ProjectMember.project_id == AssistantProjectModel.id)
+            .filter(AssistantProjectModel.org_id == m.org_id,
+                    AssistantProjectModel.domain == "personal",
+                    ProjectMember.user_id == m.user_id)
+            .first()
+        )
+        if personal is None:
+            continue
+        for table in ("system_memories", "system_beliefs", "system_curiosity_jobs"):
+            try:
+                res = db.execute(text(
+                    f"UPDATE {table} SET project_id = :pid"
+                    " WHERE project_id IS NULL AND (scope IS NULL OR scope != 'global')"
+                    "   AND (org_id = :oid OR org_id IS NULL)"
+                ), {"pid": personal.id, "oid": m.org_id})
+                adopted += res.rowcount or 0
+                db.commit()
+            except Exception as exc:  # noqa: BLE001
+                db.rollback()
+                log.warningx("Cognition-adoptie overgeslagen", table=table, error=str(exc))
+    if filled or adopted:
+        log.infox("Cognition project-backfill voltooid", rows=filled, adopted=adopted)
 
 
 async def ensure_user_roles_column(db: Session) -> None:

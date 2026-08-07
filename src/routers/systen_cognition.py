@@ -38,6 +38,7 @@ async def list_memories(
     scope: Optional[str] = Query(default=None),
     thread_id: Optional[str] = Query(default=None),
     project_id: Optional[str] = Query(default=None),
+    project_only: bool = Query(default=False),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     ctx=Depends(require_project),
@@ -48,6 +49,7 @@ async def list_memories(
         scope=scope,
         thread_id=thread_id,
         project_id=_effective_project(project_id, ctx),
+        project_only=project_only,
         limit=limit,
         offset=offset,
     )
@@ -62,6 +64,7 @@ async def list_beliefs(
     scope: Optional[str] = Query(default=None),
     thread_id: Optional[str] = Query(default=None),
     project_id: Optional[str] = Query(default=None),
+    project_only: bool = Query(default=False),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     ctx=Depends(require_project),
@@ -74,6 +77,7 @@ async def list_beliefs(
         scope=scope,
         thread_id=thread_id,
         project_id=_effective_project(project_id, ctx),
+        project_only=project_only,
         limit=limit,
         offset=offset,
     )
@@ -86,6 +90,7 @@ async def list_curiosity_jobs(
     depth: Optional[str] = Query(default=None),
     thread_id: Optional[str] = Query(default=None),
     project_id: Optional[str] = Query(default=None),
+    project_only: bool = Query(default=False),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     ctx=Depends(require_project),
@@ -96,6 +101,7 @@ async def list_curiosity_jobs(
         depth=depth,
         thread_id=thread_id,
         project_id=_effective_project(project_id, ctx),
+        project_only=project_only,
         limit=limit,
         offset=offset,
     )
