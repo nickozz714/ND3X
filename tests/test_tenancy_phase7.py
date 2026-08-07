@@ -185,8 +185,9 @@ def test_folder_project_migration_dry_run_and_apply(db, monkeypatch):
 
 
 def test_project_listing_visibility_and_counts(db):
-    """Org admins see every project; members see shared projects + their OWN
-    personal project, not other people's personal workspaces."""
+    """Personal workspaces are NOT projects: /orgs/projects never lists them
+    (for admins nor members) — otherwise the overview shows 'Persoonlijk' once
+    per user. Real projects carry counts + owner_email."""
     from models.assistant_thread import AssistantProjectModel
     from models.tenancy import Organization, ProjectMember
     from routers.tenancy_router import list_projects
@@ -209,22 +210,21 @@ def test_project_listing_visibility_and_counts(db):
                                     org_id=org.id, created_at="2026-01-01", updated_at="2026-01-01")
     db.add_all([shared, p_own, p_other]); db.commit()
     db.add_all([ProjectMember(project_id="p-own", user_id=1, role="lead"),
-                ProjectMember(project_id="p-other", user_id=2, role="lead")])
+                ProjectMember(project_id="p-other", user_id=2, role="lead"),
+                ProjectMember(project_id="shared", user_id=1, role="lead")])
     _thread(db, "t1", project_id="shared")
     db.commit()
 
+    # Persoonlijke werkruimtes verschijnen nooit — ook niet voor een admin.
     admin_rows = list_projects(_Ctx(1, org.id, "admin"), db)
-    assert {p["id"] for p in admin_rows} == {"shared", "p-own", "p-other"}  # admin ziet alles
-    # Gelijknamige persoonlijke projecten zijn te onderscheiden via de eigenaar.
-    other_row = next(p for p in admin_rows if p["id"] == "p-other")
-    assert other_row["owner_email"] == "u2@a.io"
+    assert {p["id"] for p in admin_rows} == {"shared"}
+    member_rows = list_projects(_Ctx(2, org.id, "member"), db)
+    assert {p["id"] for p in member_rows} == {"shared"}
 
-    member_view = list_projects(_Ctx(1, org.id, "member"), db)
-    assert {p["id"] for p in member_view} == {"shared", "p-own"}  # niet andermans persoonlijk
-    shared_row = next(p for p in member_view if p["id"] == "shared")
+    shared_row = admin_rows[0]
     assert shared_row["thread_count"] == 1 and shared_row["domain"] is None
-    own_row = next(p for p in member_view if p["id"] == "p-own")
-    assert own_row["domain"] == "personal" and own_row["is_member"] is True
+    assert shared_row["owner_email"] == "u1@a.io" and shared_row["is_member"] is True
+    assert member_rows[0]["is_member"] is False  # user 2 is geen lid van 'shared'
 
 
 def test_personal_project_cannot_be_deleted(db):
