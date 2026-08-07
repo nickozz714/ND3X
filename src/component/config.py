@@ -280,6 +280,10 @@ class Settings(BaseModel):
     BOOTSTRAP_SYSTEM_COGNITION_EMBEDDINGS: bool = False
     BOOTSTRAP_SYSTEM_COGNITION_EMBEDDING_MAX_BATCHES: int = 100
 
+    # Playground (docs/PLAYGROUND.md): default dev-image voor nieuwe playgrounds
+    # (git + python aanwezig); per playground overschrijfbaar in de GUI.
+    PLAYGROUND_DEFAULT_IMAGE: str = "python:3.12-bookworm"
+
     # Multi-tenancy phase 7: convert legacy "chat folder" projects (no workspace
     # content of their own) into thread categories inside the owner's personal
     # project. False = dry-run only (logs what WOULD be converted); set to True

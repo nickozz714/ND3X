@@ -13,6 +13,7 @@ from .mail_router import router as mail_routes
 from .notification_recipient_router import router as notification_recipient_routes
 from .prompt_variable_router import router as prompt_variable_routes
 from .systen_cognition import router as systen_cognition_routes
+from .playground_router import router as playground_routes
 from .logs import router as logs_routes
 from .application_settings import router as application_settings_routes
 from .skills import router as skills_routes
@@ -54,6 +55,7 @@ all_routers = [
     mail_routes,
     prompt_variable_routes,
     systen_cognition_routes,
+    playground_routes,
     logs_routes,
     application_settings_routes,
     skills_routes,

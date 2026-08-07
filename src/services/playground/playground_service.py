@@ -1,0 +1,279 @@
+"""
+services/playground/playground_service.py
+
+Levenscyclus + uitvoering van playgrounds (docs/PLAYGROUND.md): create met
+named volume + repo-clone via een helper-container, start/stop/delete,
+exec/bestands-API en de TTL-reaper. De router bewaakt org/project-toegang;
+deze service bewaakt de container-invarianten.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional
+from uuid import uuid4
+
+from fastapi import HTTPException
+from sqlalchemy.orm import Session
+
+from component.config import settings
+from component.logging import get_logger
+from models.playground import Playground
+from services.playground.docker_runtime import DockerRuntime
+
+log = get_logger(__name__)
+
+_STATUSES = {"creating", "running", "stopped", "error", "expired"}
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def default_image() -> str:
+    return str(getattr(settings, "PLAYGROUND_DEFAULT_IMAGE", "") or "python:3.12-bookworm")
+
+
+class PlaygroundService:
+    def __init__(self, db: Session, runtime: Optional[DockerRuntime] = None) -> None:
+        self.db = db
+        self.runtime = runtime or DockerRuntime()
+
+    # ── queries ───────────────────────────────────────────────────────────────
+
+    def list_for_project(self, project_id: str) -> List[Dict[str, Any]]:
+        rows = (self.db.query(Playground)
+                .filter(Playground.project_id == project_id)
+                .order_by(Playground.created_at.desc()).all())
+        return [self._to_dict(p) for p in rows]
+
+    def get(self, playground_id: str, *, project_id: Optional[str] = None) -> Playground:
+        p = self.db.get(Playground, playground_id)
+        if not p or (project_id and p.project_id != project_id):
+            raise HTTPException(status_code=404, detail="Playground not found")
+        return p
+
+    # ── levenscyclus ──────────────────────────────────────────────────────────
+
+    async def create(
+        self,
+        *,
+        project_id: str,
+        name: str,
+        org_id: Optional[int],
+        created_by: Optional[int],
+        image: Optional[str] = None,
+        repos: Optional[List[Dict[str, str]]] = None,
+        cpu_limit: float = 1.0,
+        mem_limit_mb: int = 2048,
+        allow_network: bool = True,
+        ttl_hours: int = 24,
+    ) -> Dict[str, Any]:
+        name = (name or "").strip()
+        if not name:
+            raise HTTPException(status_code=400, detail="Naam is verplicht")
+        if not self.runtime.is_available() or not await self.runtime.daemon_up():
+            raise HTTPException(status_code=503, detail="Docker is niet beschikbaar op de server")
+
+        pid = str(uuid4())
+        now = _now_iso()
+        ttl_hours = max(1, min(int(ttl_hours or 24), 24 * 14))
+        expires = (datetime.now(timezone.utc) + timedelta(hours=ttl_hours)).isoformat()
+        p = Playground(
+            id=pid, org_id=org_id, project_id=project_id, name=name[:255],
+            status="creating", image=(image or default_image())[:255],
+            volume_name=f"nd3x_pg_{pid[:12]}", created_by=created_by,
+            cpu_limit=float(cpu_limit or 1.0), mem_limit_mb=int(mem_limit_mb or 2048),
+            allow_network=bool(allow_network), ttl_hours=ttl_hours, expires_at=expires,
+            repos=list(repos or []), created_at=now, updated_at=now,
+        )
+        self.db.add(p)
+        self.db.commit()
+
+        try:
+            await self.runtime.create_volume(p.volume_name)
+            # Repo-clones lopen via een kortlevende helper MET netwerk op het
+            # volume — zo werkt clonen ook bij allow_network=false en komen
+            # credentials nooit in de agent-container (docs/PLAYGROUND.md).
+            for repo in (repos or []):
+                url = (repo.get("url") or "").strip()
+                if not url:
+                    continue
+                dest = (repo.get("name") or url.rstrip("/").split("/")[-1]).removesuffix(".git")
+                await self.runtime.run_ephemeral(
+                    image=p.image, volume=p.volume_name,
+                    cmd=["git", "clone", "--depth", "1", url, dest],
+                )
+            container_id = await self.runtime.run_container(
+                name=f"nd3x-pg-{pid[:12]}", image=p.image, volume=p.volume_name,
+                cpu_limit=p.cpu_limit, mem_limit_mb=p.mem_limit_mb,
+                allow_network=p.allow_network,
+            )
+            p.container_id = container_id
+            p.status = "running"
+        except Exception as exc:  # noqa: BLE001 — record the failure on the row
+            p.status = "error"
+            p.error = str(exc)[:2000]
+            log.warningx("Playground aanmaken mislukt", playground_id=pid, error=str(exc))
+        p.updated_at = _now_iso()
+        self.db.commit()
+        return self._to_dict(p)
+
+    async def start(self, playground_id: str, *, project_id: Optional[str] = None) -> Dict[str, Any]:
+        p = self.get(playground_id, project_id=project_id)
+        if p.status == "running":
+            return self._to_dict(p)
+        if not p.container_id:
+            raise HTTPException(status_code=409, detail="Playground heeft geen container (status error?)")
+        await self.runtime.start(p.container_id)
+        p.status = "running"
+        p.updated_at = p.last_used_at = _now_iso()
+        self.db.commit()
+        return self._to_dict(p)
+
+    async def stop(self, playground_id: str, *, project_id: Optional[str] = None) -> Dict[str, Any]:
+        p = self.get(playground_id, project_id=project_id)
+        if p.container_id and p.status == "running":
+            await self.runtime.stop(p.container_id)
+        p.status = "stopped"
+        p.updated_at = _now_iso()
+        self.db.commit()
+        return self._to_dict(p)
+
+    async def delete(self, playground_id: str, *, project_id: Optional[str] = None) -> Dict[str, Any]:
+        """Container + volume weg; gebonden threads worden losgekoppeld."""
+        p = self.get(playground_id, project_id=project_id)
+        for op, ref in (("container", p.container_id), ("volume", p.volume_name)):
+            if not ref:
+                continue
+            try:
+                if op == "container":
+                    await self.runtime.remove(ref)
+                else:
+                    await self.runtime.remove_volume(ref)
+            except Exception as exc:  # noqa: BLE001 — best-effort cleanup
+                log.warningx("Playground-cleanup deels mislukt", playground_id=p.id,
+                             resource=op, error=str(exc))
+        from models.assistant_thread import AssistantThreadModel
+        (self.db.query(AssistantThreadModel)
+         .filter(AssistantThreadModel.playground_id == p.id)
+         .update({"playground_id": None}, synchronize_session=False))
+        self.db.delete(p)
+        self.db.commit()
+        return {"ok": True}
+
+    async def expire_due(self) -> int:
+        """TTL-reaper (DynamicScheduler): stop en markeer verlopen playgrounds.
+        Het volume blijft tot expliciet verwijderen — werk raakt nooit stil kwijt."""
+        now = _now_iso()
+        due = (self.db.query(Playground)
+               .filter(Playground.expires_at.isnot(None),
+                       Playground.expires_at < now,
+                       Playground.status.in_(("running", "stopped", "creating")))
+               .all())
+        for p in due:
+            try:
+                if p.container_id and p.status == "running":
+                    await self.runtime.stop(p.container_id)
+            except Exception as exc:  # noqa: BLE001
+                log.warningx("Playground stoppen bij expiry mislukt",
+                             playground_id=p.id, error=str(exc))
+            p.status = "expired"
+            p.updated_at = _now_iso()
+        if due:
+            self.db.commit()
+            log.infox("Playgrounds verlopen", count=len(due))
+        return len(due)
+
+    # ── uitvoering & bestanden ────────────────────────────────────────────────
+
+    def _require_running(self, p: Playground) -> str:
+        if p.status != "running" or not p.container_id:
+            raise HTTPException(status_code=409, detail="Playground draait niet (start hem eerst)")
+        return p.container_id
+
+    def _touch(self, p: Playground) -> None:
+        p.last_used_at = _now_iso()
+        self.db.commit()
+
+    @staticmethod
+    def _safe_path(path: str) -> str:
+        """Alle paden blijven onder /workspace — geen escapes naar de container-root."""
+        clean = "/" + (path or "").strip().lstrip("/")
+        candidate = clean if clean.startswith("/workspace") else f"/workspace{clean}"
+        if ".." in candidate.split("/"):
+            raise HTTPException(status_code=400, detail="Ongeldig pad")
+        return candidate.rstrip("/") or "/workspace"
+
+    async def exec_command(
+        self, playground_id: str, command: str, *,
+        project_id: Optional[str] = None, timeout: float = 120.0,
+    ) -> Dict[str, Any]:
+        p = self.get(playground_id, project_id=project_id)
+        cid = self._require_running(p)
+        if not (command or "").strip():
+            raise HTTPException(status_code=400, detail="Leeg commando")
+        result = await self.runtime.exec(
+            cid, ["sh", "-lc", command], timeout=max(5.0, min(timeout, 600.0)))
+        self._touch(p)
+        return result
+
+    async def list_files(
+        self, playground_id: str, path: str = "/workspace", *,
+        project_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        p = self.get(playground_id, project_id=project_id)
+        cid = self._require_running(p)
+        target = self._safe_path(path)
+        result = await self.runtime.exec(cid, ["ls", "-Ap", "--", target], timeout=20)
+        if result["exit_code"] != 0:
+            raise HTTPException(status_code=404, detail=result["output"][:300])
+        entries = []
+        for line in result["output"].splitlines():
+            n = line.strip()
+            if not n:
+                continue
+            entries.append({"name": n.rstrip("/"), "is_dir": n.endswith("/")})
+        return {"path": target, "entries": entries}
+
+    async def read_file(
+        self, playground_id: str, path: str, *,
+        project_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        p = self.get(playground_id, project_id=project_id)
+        cid = self._require_running(p)
+        target = self._safe_path(path)
+        result = await self.runtime.exec(cid, ["head", "-c", "200000", "--", target], timeout=30)
+        if result["exit_code"] != 0:
+            raise HTTPException(status_code=404, detail=result["output"][:300])
+        return {"path": target, "content": result["output"], "truncated": result["truncated"]}
+
+    async def write_file(
+        self, playground_id: str, path: str, content: str, *,
+        project_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        p = self.get(playground_id, project_id=project_id)
+        cid = self._require_running(p)
+        target = self._safe_path(path)
+        parent = target.rsplit("/", 1)[0] or "/workspace"
+        result = await self.runtime.exec(
+            cid, ["sh", "-c", f"mkdir -p '{parent}' && cat > '{target}'"],
+            stdin=(content or "").encode("utf-8"), timeout=30)
+        if result["exit_code"] != 0:
+            raise HTTPException(status_code=500, detail=result["output"][:300])
+        self._touch(p)
+        return {"ok": True, "path": target, "bytes": len((content or "").encode('utf-8'))}
+
+    # ── serialisatie ──────────────────────────────────────────────────────────
+
+    def _to_dict(self, p: Playground) -> Dict[str, Any]:
+        return {
+            "id": p.id, "project_id": p.project_id, "name": p.name,
+            "status": p.status, "image": p.image,
+            "cpu_limit": p.cpu_limit, "mem_limit_mb": p.mem_limit_mb,
+            "allow_network": bool(p.allow_network),
+            "ttl_hours": p.ttl_hours, "expires_at": p.expires_at,
+            "repos": p.repos or [], "error": p.error,
+            "created_by": p.created_by,
+            "created_at": p.created_at, "updated_at": p.updated_at,
+            "last_used_at": p.last_used_at,
+        }
