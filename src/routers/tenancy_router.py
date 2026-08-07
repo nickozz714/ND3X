@@ -18,7 +18,7 @@ from db.database import get_db
 from models.authenticate import User
 from models.tenancy import (
     ORG_ROLES, Organization, OrgInvite, OrgMembership, ProjectMember,
-    ProjectSkill, ProjectTool, Team, TeamMembership,
+    ProjectSkill, ProjectTeam, ProjectTool, Team, TeamMembership,
 )
 
 router = APIRouter(prefix="/orgs", tags=["organizations"])
@@ -377,14 +377,23 @@ def list_projects(ctx=Depends(require_org), db: Session = Depends(get_db)):
         m.project_id for m in
         db.query(ProjectMember).filter(ProjectMember.user_id == ctx.user_id).all()
     }
+    from services.tenancy_service import effective_project_member_ids
+    is_admin = ctx.org_role in ("owner", "admin")
     out = []
     for pr in rows:
         if getattr(pr, "domain", None) == "personal":
             continue  # persoonlijke werkruimte ≠ project
+        effective = effective_project_member_ids(db, pr.id)
+        # Teams v1 (§8a): restricted projects are invisible to non-members
+        # (org admins keep the full overview for administration).
+        if (getattr(pr, "visibility", "org") == "restricted"
+                and not is_admin and ctx.user_id not in effective):
+            continue
         prms = db.query(ProjectMember).filter(ProjectMember.project_id == pr.id).all()
+        team_count = db.query(ProjectTeam).filter(ProjectTeam.project_id == pr.id).count()
         grants = db.query(ProjectSkill).filter(ProjectSkill.project_id == pr.id).count()
         threads = db.query(AssistantThreadModel).filter(AssistantThreadModel.project_id == pr.id).count()
-        # Owner label so an admin can tell same-named (personal) projects apart.
+        # Owner label so an admin can tell same-named projects apart.
         lead = next((m for m in prms if m.role == "lead"), prms[0] if prms else None)
         lead_user = db.get(User, lead.user_id) if lead else None
         out.append({
@@ -392,9 +401,10 @@ def list_projects(ctx=Depends(require_org), db: Session = Depends(get_db)):
             "domain": getattr(pr, "domain", None),
             "status": getattr(pr, "status", "active"),
             "is_archived": bool(getattr(pr, "is_archived", False)),
-            "member_count": len(prms), "grant_count": grants,
-            "thread_count": threads,
-            "is_member": pr.id in my_projects,
+            "visibility": getattr(pr, "visibility", "org"),
+            "member_count": len(effective), "grant_count": grants,
+            "thread_count": threads, "team_count": team_count,
+            "is_member": ctx.user_id in effective or pr.id in my_projects,
             "owner_email": getattr(lead_user, "email", None),
         })
     return out
@@ -431,10 +441,12 @@ def project_access(project_id: str, ctx=Depends(require_org), db: Session = Depe
     """Members + skill/tool grants of a project, for the grants editor."""
     _project_in_org(db, ctx, project_id)
     members = db.query(ProjectMember).filter(ProjectMember.project_id == project_id).all()
+    teams = db.query(ProjectTeam).filter(ProjectTeam.project_id == project_id).all()
     skills = db.query(ProjectSkill).filter(ProjectSkill.project_id == project_id).all()
     tools = db.query(ProjectTool).filter(ProjectTool.project_id == project_id).all()
     return {
         "members": [{"user_id": m.user_id, "role": m.role} for m in members],
+        "teams": [{"team_id": t.team_id, "role": t.role} for t in teams],
         "skill_ids": [s.skill_id for s in skills],
         "tool_ids": [t.tool_id for t in tools],
     }
@@ -468,6 +480,38 @@ def remove_project_member(project_id: str, user_id: int, ctx=Depends(require_org
     if not m:
         raise HTTPException(status_code=404, detail="Not a project member")
     db.delete(m); db.commit()
+    return {"removed": True}
+
+
+class ProjectTeamIn(BaseModel):
+    team_id: int
+    role: str = "member"
+
+
+@router.post("/projects/{project_id}/teams")
+def add_project_team(project_id: str, body: ProjectTeamIn, ctx=Depends(require_org), db: Session = Depends(get_db)):
+    """Teams v1 (§8b): assign a whole team to a project — its members become
+    effective project members, resolved live."""
+    _require_org_admin(ctx)
+    _project_in_org(db, ctx, project_id)
+    if not db.query(Team).filter(Team.id == body.team_id, Team.org_id == ctx.org_id).first():
+        raise HTTPException(status_code=404, detail="Team not found")
+    if db.query(ProjectTeam).filter(ProjectTeam.project_id == project_id,
+                                    ProjectTeam.team_id == body.team_id).first():
+        raise HTTPException(status_code=409, detail="Team already assigned")
+    db.add(ProjectTeam(project_id=project_id, team_id=body.team_id, role=body.role)); db.commit()
+    return {"added": True}
+
+
+@router.delete("/projects/{project_id}/teams/{team_id}")
+def remove_project_team(project_id: str, team_id: int, ctx=Depends(require_org), db: Session = Depends(get_db)):
+    _require_org_admin(ctx)
+    _project_in_org(db, ctx, project_id)
+    pt = db.query(ProjectTeam).filter(ProjectTeam.project_id == project_id,
+                                      ProjectTeam.team_id == team_id).first()
+    if not pt:
+        raise HTTPException(status_code=404, detail="Team not assigned to this project")
+    db.delete(pt); db.commit()
     return {"removed": True}
 
 

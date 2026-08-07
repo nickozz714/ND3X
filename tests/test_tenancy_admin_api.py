@@ -210,3 +210,75 @@ def test_project_crud_members_and_grants(env):
 
     # Org-scope: another org's project is invisible (404).
     assert env.client.get("/orgs/projects/does-not-exist/access").status_code == 404
+
+
+# ── teams v1: project assignment, visibility & recipients ─────────────────────
+
+def test_project_team_assignment_and_effective_membership(env):
+    """Assigning a team makes its members effective project members (live)."""
+    from services.tenancy_service import effective_project_member_ids, is_effective_member
+
+    p = env.client.post("/orgs/projects", json={"name": "Beta"}).json()
+    t = env.client.post("/orgs/teams", json={"name": "Data"}).json()
+    uid = env.users["member"].id
+    env.client.post(f"/orgs/teams/{t['id']}/members", json={"user_id": uid})
+
+    # Assign the team; member gains access without being a direct member.
+    assert env.client.post(f"/orgs/projects/{p['id']}/teams",
+                           json={"team_id": t["id"]}).status_code == 200
+    assert env.client.post(f"/orgs/projects/{p['id']}/teams",
+                           json={"team_id": t["id"]}).status_code == 409  # dubbel
+    assert env.client.post(f"/orgs/projects/{p['id']}/teams",
+                           json={"team_id": 999}).status_code == 404
+
+    eff = effective_project_member_ids(env.db, p["id"])
+    assert uid in eff and env.users["owner"].id in eff  # teamlid ∪ direct lid (lead)
+    access = env.client.get(f"/orgs/projects/{p['id']}/access").json()
+    assert access["teams"] == [{"team_id": t["id"], "role": "member"}]
+
+    # Leaving the team instantly loses access (live resolution, no copies).
+    env.client.delete(f"/orgs/teams/{t['id']}/members/{uid}")
+    assert not is_effective_member(env.db, p["id"], uid)
+
+    # Unassigning the team works and is idempotent-guarded.
+    assert env.client.delete(f"/orgs/projects/{p['id']}/teams/{t['id']}").status_code == 200
+    assert env.client.delete(f"/orgs/projects/{p['id']}/teams/{t['id']}").status_code == 404
+
+
+def test_restricted_project_visibility_in_listing(env):
+    """visibility=restricted hides a project from non-members; effective members
+    (incl. via team) and org admins keep seeing it."""
+    from models.assistant_thread import AssistantProjectModel
+
+    p = env.client.post("/orgs/projects", json={"name": "Geheim"}).json()
+    env.db.query(AssistantProjectModel).filter_by(id=p["id"]).update({"visibility": "restricted"})
+    env.db.commit()
+
+    # Owner created it (lead) → sees it; admin is org-admin → sees it.
+    assert any(x["id"] == p["id"] for x in env.client.get("/orgs/projects").json())
+    env.login("admin")
+    row = next(x for x in env.client.get("/orgs/projects").json() if x["id"] == p["id"])
+    assert row["visibility"] == "restricted" and row["is_member"] is False
+    # Plain member: invisible…
+    env.login("member")
+    assert all(x["id"] != p["id"] for x in env.client.get("/orgs/projects").json())
+    # …until their team is assigned.
+    env.login("owner")
+    t = env.client.post("/orgs/teams", json={"name": "Sales"}).json()
+    env.client.post(f"/orgs/teams/{t['id']}/members", json={"user_id": env.users["member"].id})
+    env.client.post(f"/orgs/projects/{p['id']}/teams", json={"team_id": t["id"]})
+    env.login("member")
+    assert any(x["id"] == p["id"] for x in env.client.get("/orgs/projects").json())
+
+
+def test_team_notification_recipient_resolution(env):
+    """§8c: 'team:<naam|id>' resolves to active member emails; unknown team → []."""
+    from services.tenancy_service import team_member_emails
+
+    t = env.client.post("/orgs/teams", json={"name": "Support"}).json()
+    env.client.post(f"/orgs/teams/{t['id']}/members", json={"user_id": env.users["member"].id})
+    env.client.post(f"/orgs/teams/{t['id']}/members", json={"user_id": env.users["admin"].id})
+
+    assert team_member_emails(env.db, "Support") == ["admin@acme.io", "member@acme.io"]
+    assert team_member_emails(env.db, str(t["id"])) == ["admin@acme.io", "member@acme.io"]
+    assert team_member_emails(env.db, "Bestaat Niet") == []

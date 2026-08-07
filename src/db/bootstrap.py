@@ -367,7 +367,7 @@ Flow:
 Operation types for workflow__create (each: {type, name, ...fields}):
 - assistant — an agent step: { question, skill_names? } (reasoning/writing/tool work)
 - tool — one direct tool call: { tool_name, args }
-- notification — notify the user: { channel: 'ui'|'email'|'trace', subject, message, severity?, recipients?: [emails] }. Email REQUIRES mail settings (Instellingen → Mail) to be configured; without them advise 'ui'.
+- notification — notify the user: { channel: 'ui'|'email'|'trace', subject, message, severity?, recipients?: [emails and/or "team:<teamnaam>"] }. A "team:" entry expands to that team's member emails at send time. Email REQUIRES mail settings (Instellingen → Mail) to be configured; without them advise 'ui'.
 - http_request — { method, url, headers? }
 - set_variable — { variables: {k: v} } / new_thread — { variable? }
 Steps can reference earlier output via {{variables}} in their config. Richer ops (condition, for_each, sub_workflow, merge, artifact, fail) are builder-only — mention them when relevant.

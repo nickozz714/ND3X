@@ -89,3 +89,51 @@ def project_skill_grants(db: Session, project_id: str | None) -> list[str] | Non
         .all()
     )
     return sorted(set(names) | {r[0] for r in sys_rows})
+
+
+def effective_project_member_ids(db: Session, project_id: str) -> set[int]:
+    """Teams v1 (§8b): user ids with access to a project = direct members ∪
+    members of teams assigned to it. Always resolved live — never materialised —
+    so team mutations take effect instantly."""
+    from models.tenancy import ProjectMember, ProjectTeam, TeamMembership
+
+    direct = {
+        m.user_id for m in
+        db.query(ProjectMember).filter(ProjectMember.project_id == project_id).all()
+    }
+    via_teams = {
+        tm.user_id for tm in
+        db.query(TeamMembership)
+        .join(ProjectTeam, ProjectTeam.team_id == TeamMembership.team_id)
+        .filter(ProjectTeam.project_id == project_id)
+        .all()
+    }
+    return direct | via_teams
+
+
+def is_effective_member(db: Session, project_id: str, user_id: int) -> bool:
+    return user_id in effective_project_member_ids(db, project_id)
+
+
+def team_member_emails(db: Session, team_ref: str) -> list[str]:
+    """Resolve a "team:<id|naam>" notification recipient (§8c) to its members'
+    email addresses. Unknown team → empty list (the notification service skips
+    empties); inactive users are excluded."""
+    from models.authenticate import User
+    from models.tenancy import Team, TeamMembership
+
+    ref = (team_ref or "").strip()
+    if not ref:
+        return []
+    q = db.query(Team)
+    team = q.filter(Team.id == int(ref)).first() if ref.isdigit() else q.filter(Team.name == ref).first()
+    if not team:
+        log.warningx("Team-recipient niet gevonden", team_ref=ref)
+        return []
+    rows = (
+        db.query(User.email)
+        .join(TeamMembership, TeamMembership.user_id == User.id)
+        .filter(TeamMembership.team_id == team.id, User.is_active.is_(True))
+        .all()
+    )
+    return sorted({r[0] for r in rows if r[0]})

@@ -127,6 +127,7 @@ class AssistantProjectRepository:
         domain: Optional[str] = None,
         status: Optional[str] = None,
         is_archived: Optional[bool] = None,
+        visibility: Optional[str] = None,
         repository_url: Optional[str] = None,
         local_path: Optional[str] = None,
         metadata_: Optional[Dict[str, Any]] = None,
@@ -150,6 +151,8 @@ class AssistantProjectRepository:
                     row.status = status
                 if is_archived is not None:
                     row.is_archived = bool(is_archived)
+                if visibility is not None:
+                    row.visibility = visibility
                 if repository_url is not None:
                     row.repository_url = repository_url
                 if local_path is not None:
@@ -224,6 +227,7 @@ class AssistantProjectRepository:
             "domain": row.domain,
             "status": row.status,
             "is_archived": bool(row.is_archived),
+            "visibility": getattr(row, "visibility", "org") or "org",
             "repository_url": row.repository_url,
             "local_path": row.local_path,
             "metadata_": row.metadata_ or {},

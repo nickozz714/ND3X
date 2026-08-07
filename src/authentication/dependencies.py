@@ -171,6 +171,13 @@ def require_project(request: Request, db: Session = Depends(get_db)):
         p = db.get(AssistantProjectModel, project_id)
         if not p or (p.org_id is not None and p.org_id != ctx.org_id):
             raise HTTPException(status_code=403, detail="Project not in your organization")
+        # Teams v1 (§8a): a RESTRICTED project is only accessible to effective
+        # members (direct or via an assigned team); org owners/admins bypass.
+        if (getattr(p, "visibility", "org") == "restricted"
+                and ctx.org_role not in ("owner", "admin")):
+            from services.tenancy_service import is_effective_member
+            if not is_effective_member(db, p.id, ctx.user_id):
+                raise HTTPException(status_code=403, detail="Not a member of this project")
     else:
         # No explicit project → the user's "Persoonlijk" project. There is no
         # project-less state: everyone always works inside a project.

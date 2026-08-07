@@ -64,6 +64,9 @@ class AssistantProjectService:
         return {"ok": True, "deleted": counts}
 
     async def update(self, project_id: str, data: Dict[str, Any]) -> Dict[str, Any]:
+        visibility = data.get("visibility")
+        if visibility is not None and visibility not in ("org", "restricted"):
+            raise HTTPException(status_code=400, detail="visibility must be 'org' or 'restricted'")
         item = await self.repository.update(
             project_id=project_id,
             name=data.get("name"),
@@ -71,6 +74,7 @@ class AssistantProjectService:
             domain=data.get("domain"),
             status=data.get("status"),
             is_archived=data.get("is_archived"),
+            visibility=visibility,
             repository_url=data.get("repository_url"),
             local_path=data.get("local_path"),
             metadata_=data.get("metadata") or data.get("metadata_"),

@@ -83,6 +83,20 @@ class OrgInvite(Base):
 
 # ── Projects (assistant_projects) — membership & capability grants ────────────
 
+class ProjectTeam(Base):
+    """Teams v1 (§8b): assign a whole TEAM to a project. Effective project
+    membership = project_members ∪ members of assigned teams, resolved live —
+    joining a team instantly grants its projects, leaving loses them."""
+    __tablename__ = "project_teams"
+    __table_args__ = (UniqueConstraint("project_id", "team_id", name="uq_project_team"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("assistant_projects.id", ondelete="CASCADE"), index=True, nullable=False)
+    team_id: Mapped[int] = mapped_column(ForeignKey("teams.id", ondelete="CASCADE"), index=True, nullable=False)
+    role: Mapped[str] = mapped_column(String(20), nullable=False, default="member")  # lead | member
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
+
+
 class ProjectMember(Base):
     """Any ORG member can be assigned to a project — cross-team by construction."""
     __tablename__ = "project_members"

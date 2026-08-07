@@ -2503,7 +2503,21 @@ class WorkflowExecutor:
         recipient_emails = None
         if isinstance(recipients_cfg, list):
             resolved = [self._resolve_template_value(r, context, allow_null=allow_null) for r in recipients_cfg]
-            recipient_emails = [str(e).strip() for e in resolved if str(e or "").strip()] or None
+            # Teams v1 (§8c): "team:<id|naam>" expands to the team's member
+            # emails at SEND time, so team changes apply without editing flows.
+            flat: list = []
+            for entry in resolved:
+                value = str(entry or "").strip()
+                if not value:
+                    continue
+                if value.lower().startswith("team:"):
+                    from services.tenancy_service import team_member_emails
+                    db = getattr(self.run_repository, "db", None)
+                    if db is not None:
+                        flat.extend(team_member_emails(db, value[5:]))
+                else:
+                    flat.append(value)
+            recipient_emails = sorted(set(flat)) or None
         subject_preview = self._compact_preview(subject, 300)
         message_preview = self._compact_preview(message, 1000)
         output = {

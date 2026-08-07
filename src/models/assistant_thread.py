@@ -21,6 +21,10 @@ class AssistantProjectModel(Base):
     status: Mapped[str] = mapped_column(String(40), nullable=False, default="active")
     is_archived: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
+    # Teams v1 (§8a): "org" = open for every org member (legacy behaviour);
+    # "restricted" = only effective members (project_members ∪ assigned teams).
+    visibility: Mapped[str] = mapped_column(String(20), nullable=False, default="org")
+
     # Optional references to external systems
     repository_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     local_path: Mapped[str | None] = mapped_column(Text, nullable=True)
