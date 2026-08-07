@@ -334,7 +334,19 @@ class LLMRouter:
         provider can't do typed streaming (caller falls back to non-streaming)."""
         resolved = self._resolve_chat(model, role)
         if resolved is None:
-            raise NotImplementedError("OpenAI base path has no typed event stream")
+            # OpenAI base path: reasoning summaries stream from the Responses API
+            # (requested for reasoning-capable models; json contract lives in the
+            # instructions, exactly like ask_orchestration_stream).
+            self._require_chat()
+            eff_model = self._resolve_chat_model(model, role)
+            openai_kwargs = self._with_openai_file_search(kwargs)
+            sync_iter = self._openai.ask_stream_events(
+                user_input, model=eff_model, instructions=instructions,
+                max_output_tokens=max_output_tokens, metadata=metadata, **openai_kwargs,
+            )
+            async for event in _bridge_sync_iter(sync_iter):
+                yield event
+            return
         provider, eff_model = resolved
         if not getattr(provider, "supports_stream_events", False):
             raise NotImplementedError(

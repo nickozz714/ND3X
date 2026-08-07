@@ -864,6 +864,79 @@ class OpenAIResponsesService:
             total_delta_len=total_delta_len,
         )
 
+    @staticmethod
+    def _reasoning_summary_supported(model_id: str) -> bool:
+        """Whether this OpenAI model exposes reasoning summaries (catalog-based —
+        no hardcoded model lists). Unknown model → False (safe: no extra param)."""
+        try:
+            from services.providers.model_catalog import enrich
+            return "reasoning" in str(enrich("openai", model_id).get("good_for") or "").lower()
+        except Exception:  # noqa: BLE001 — capability lookup is best-effort
+            return False
+
+    def ask_stream_events(
+        self,
+        user_input: Union[str, List[Dict[str, str]]],
+        *,
+        model: Optional[str] = None,
+        instructions: Optional[str] = None,
+        tools: Optional[List[Dict[str, Any]]] = None,
+        tool_resources: Optional[Dict[str, Any]] = None,
+        max_output_tokens: Optional[int] = None,
+        metadata: Optional[Dict[str, str]] = None,
+        **_ignored: Any,
+    ) -> Iterator[Dict[str, Any]]:
+        """Typed stream: yields {"kind": "reasoning"|"text", "delta": str}.
+        For reasoning-capable models the request asks for reasoning summaries
+        (reasoning={"summary": "auto"}); their deltas stream as kind "reasoning"
+        so the chat can show the model's thinking live. Falls back to a plain
+        request when the API rejects the reasoning parameter."""
+        req = self._build_request(
+            user_input=user_input,
+            model=model,
+            instructions=instructions,
+            tools=tools,
+            tool_choice=None,
+            tool_resources=tool_resources,
+            store=False,
+            temperature=None,
+            top_p=None,
+            max_output_tokens=max_output_tokens,
+            response_format=None,
+            metadata=metadata,
+        )
+        model_id = req.get("model") or self.default_model
+        wants_reasoning = self._reasoning_summary_supported(str(model_id))
+        if wants_reasoning:
+            req["reasoning"] = {"summary": "auto"}
+
+        def _run(request: Dict[str, Any]) -> Iterator[Dict[str, Any]]:
+            with self.client.responses.stream(**request) as stream:
+                for event in stream:
+                    etype = getattr(event, "type", None)
+                    if etype == "response.reasoning_summary_text.delta":
+                        delta = getattr(event, "delta", "")
+                        if delta:
+                            yield {"kind": "reasoning", "delta": delta}
+                    elif etype == "response.output_text.delta":
+                        delta = getattr(event, "delta", "")
+                        if delta:
+                            yield {"kind": "text", "delta": delta}
+                stream.get_final_response()
+
+        try:
+            yield from _run(req)
+        except Exception as exc:  # noqa: BLE001
+            # Some models/deployments reject the reasoning parameter — retry once
+            # without it rather than failing the turn.
+            if wants_reasoning and "reasoning" in str(exc).lower():
+                log.warningx("Reasoning-parameter afgewezen; opnieuw zonder",
+                             model=model_id, error=str(exc)[:200])
+                req.pop("reasoning", None)
+                yield from _run(req)
+            else:
+                raise
+
     def retrieve(self, response_id: str) -> ResponseResult:
         log.infox(
             "responses:retrieve_start",

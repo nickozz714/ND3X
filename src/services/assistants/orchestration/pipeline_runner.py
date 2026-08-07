@@ -1309,10 +1309,15 @@ class AssistantPipelineRunner:
         if can_stream_planner:
             try:
                 acc: list[str] = []
+                _oa_reason: list[str] = []
                 last_emit = 0.0
+                _last_reason_emit = 0.0
                 last_partial = ""
                 emit_count = 0
-                async for delta in self.openai.ask_orchestration_stream(
+                # Typed events: text deltas drive the partial-answer stream as
+                # before; reasoning-capable OpenAI models additionally stream
+                # their reasoning summary live (kind "reasoning").
+                async for _oev in self.openai.ask_orchestration_stream_events(
                     plan_input,
                     role=planner_role,
                     instructions=effective_instructions,
@@ -1320,6 +1325,23 @@ class AssistantPipelineRunner:
                     max_output_tokens=6000,
                     metadata=planner_metadata,
                 ):
+                    if _oev.get("kind") == "reasoning":
+                        _oa_reason.append(_oev.get("delta") or "")
+                        _rnow = time.monotonic()
+                        if _rnow - _last_reason_emit >= 0.5:
+                            _last_reason_emit = _rnow
+                            try:
+                                progress_cb({
+                                    "type": "model_reasoning_partial",
+                                    "turn_id": turn_id,
+                                    "assistant": assistant_name,
+                                    "reasoning_partial": "".join(_oa_reason)[-4000:],
+                                    "reasoning_chars": sum(len(p) for p in _oa_reason),
+                                })
+                            except Exception:  # noqa: BLE001
+                                pass
+                        continue
+                    delta = _oev.get("delta") or ""
                     acc.append(delta)
                     now = time.monotonic()
                     if now - last_emit >= 0.3:
@@ -1346,11 +1368,13 @@ class AssistantPipelineRunner:
                 )
                 if text:
                     # Proxied reasoning models can leak <think> tags into the
-                    # streamed text — split them off as reasoning.
+                    # streamed text — split them off as reasoning; merge with any
+                    # reasoning-summary deltas the stream produced.
                     from services.providers.base import split_reasoning_tags as _split_rt
                     _clean, _stream_reason = _split_rt(text)
+                    _all_reason = "\n\n".join(p for p in ("".join(_oa_reason).strip(), _stream_reason) if p)
                     if _clean:
-                        plan_resp = SimpleNamespace(text=_clean, reasoning=_stream_reason)
+                        plan_resp = SimpleNamespace(text=_clean, reasoning=_all_reason)
             except Exception as exc:  # noqa: BLE001 — fall back to non-streaming
                 log.warningx(
                     "Planner streaming mislukt; val terug op non-streaming",
