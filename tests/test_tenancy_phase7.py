@@ -1,0 +1,137 @@
+"""Multi-tenancy phase 7: chat categories within a project — schema, CRUD,
+thread assignment rules and delete-keeps-threads semantics."""
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+from fastapi import HTTPException
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from db.database import Base
+
+
+@pytest.fixture()
+def db(monkeypatch):
+    from sqlalchemy.pool import StaticPool
+    eng = create_engine("sqlite://", poolclass=StaticPool,
+                        connect_args={"check_same_thread": False})
+    for m in ("assistant", "assistant_thread", "skill", "tool", "mcp_server", "workflow",
+              "provider", "board", "secret", "text_document", "token_usage",
+              "meeting_profile", "system_cognition", "audit", "notification_recipient",
+              "mail_settings", "fabric_data_agent", "repository", "slash_command",
+              "prompt_variable", "application_settings", "tenancy", "authenticate",
+              "assistant_tool", "skill_tool", "assistant_skill", "skill_file",
+              "transfer", "background_task", "assistant_output_chunk", "log_entry"):
+        __import__(f"models.{m}")
+    Base.metadata.create_all(eng)
+    factory = sessionmaker(bind=eng)
+
+    # Point every repository the category flow touches at this test database.
+    import repository.assistant_thread_repository as thread_repo_mod
+    import repository.thread_category_repository as cat_repo_mod
+    import repository.assistant_project_repository as project_repo_mod
+    monkeypatch.setattr(thread_repo_mod, "SessionLocal", factory)
+    monkeypatch.setattr(cat_repo_mod, "SessionLocal", factory)
+    monkeypatch.setattr(project_repo_mod, "SessionLocal", factory)
+
+    s = factory()
+    yield s
+    s.close()
+
+
+def _project(db, pid="p1", name="P1"):
+    from models.assistant_thread import AssistantProjectModel
+    p = AssistantProjectModel(id=pid, name=name,
+                              created_at="2026-01-01", updated_at="2026-01-01")
+    db.add(p); db.commit()
+    return p
+
+
+def _thread(db, tid="t1", project_id="p1", category_id=None):
+    from models.assistant_thread import AssistantThreadModel
+    t = AssistantThreadModel(id=tid, title=tid, project_id=project_id,
+                             category_id=category_id,
+                             created_at="2026-01-01", updated_at="2026-01-01")
+    db.add(t); db.commit()
+    return t
+
+
+def test_category_crud_and_ordering(db):
+    from services.thread_category_service import ThreadCategoryService
+    _project(db)
+    svc = ThreadCategoryService()
+
+    c1 = asyncio.run(svc.create(project_id="p1", name="Werk"))
+    c2 = asyncio.run(svc.create(project_id="p1", name="Privé"))
+    assert (c1["position"], c2["position"]) == (0, 1)  # auto-appended
+
+    cats = asyncio.run(svc.list(project_id="p1"))
+    assert [c["name"] for c in cats] == ["Werk", "Privé"]
+
+    asyncio.run(svc.update(category_id=c2["id"], project_id="p1",
+                           name="Thuis", position=-1))
+    cats = asyncio.run(svc.list(project_id="p1"))
+    assert [c["name"] for c in cats] == ["Thuis", "Werk"]  # reordered + renamed
+
+    with pytest.raises(HTTPException):  # empty name refused
+        asyncio.run(svc.create(project_id="p1", name="  "))
+    with pytest.raises(HTTPException):  # no active project refused
+        asyncio.run(svc.create(project_id=None, name="X"))
+
+
+def test_category_is_project_scoped(db):
+    """A category from another project is invisible/unmanageable (404)."""
+    from services.thread_category_service import ThreadCategoryService
+    _project(db, "p1"); _project(db, "p2")
+    svc = ThreadCategoryService()
+    c = asyncio.run(svc.create(project_id="p1", name="Werk"))
+
+    assert asyncio.run(svc.list(project_id="p2")) == []
+    with pytest.raises(HTTPException):
+        asyncio.run(svc.update(category_id=c["id"], project_id="p2", name="X"))
+    with pytest.raises(HTTPException):
+        asyncio.run(svc.delete(category_id=c["id"], project_id="p2"))
+
+
+def test_thread_category_assignment_rules(db):
+    """A thread can only carry a category of its OWN project; moving a thread to
+    another project clears the (project-local) category."""
+    from services.assistant_thread_service import AssistantThreadService
+    from services.thread_category_service import ThreadCategoryService
+    _project(db, "p1"); _project(db, "p2")
+    _thread(db, "t1", project_id="p1")
+    cat = asyncio.run(ThreadCategoryService().create(project_id="p1", name="Werk"))
+    svc = AssistantThreadService()
+
+    item = asyncio.run(svc.update_thread("t1", {"category_id": cat["id"]}))
+    assert item["category_id"] == cat["id"]
+
+    with pytest.raises(HTTPException):  # category of another project refused
+        asyncio.run(svc.update_thread("t1", {"project_id": "p2", "category_id": cat["id"]}))
+
+    item = asyncio.run(svc.update_thread("t1", {"project_id": "p2"}))
+    assert item["project_id"] == "p2" and item["category_id"] is None  # cleared
+
+    item = asyncio.run(svc.update_thread("t1", {"project_id": "p1", "category_id": cat["id"]}))
+    assert item["category_id"] == cat["id"]
+    item = asyncio.run(svc.update_thread("t1", {"category_id": None}))  # uncategorise
+    assert item["category_id"] is None
+
+
+def test_delete_category_keeps_threads(db):
+    from models.assistant_thread import AssistantThreadModel
+    from services.thread_category_service import ThreadCategoryService
+    _project(db)
+    svc = ThreadCategoryService()
+    cat = asyncio.run(svc.create(project_id="p1", name="Werk"))
+    _thread(db, "t1", project_id="p1", category_id=cat["id"])
+    _thread(db, "t2", project_id="p1", category_id=cat["id"])
+
+    res = asyncio.run(svc.delete(category_id=cat["id"], project_id="p1"))
+    assert res["threads_uncategorised"] == 2
+    db.expire_all()
+    rows = db.query(AssistantThreadModel).all()
+    assert {r.id for r in rows} == {"t1", "t2"}          # threads survive
+    assert all(r.category_id is None for r in rows)       # uncategorised

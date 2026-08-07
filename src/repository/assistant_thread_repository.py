@@ -172,6 +172,8 @@ class AssistantThreadRepository:
         title: Optional[str] = None,
         project_id: Optional[str] = None,
         project_id_provided: bool = False,
+        category_id: Optional[str] = None,
+        category_id_provided: bool = False,
         status: Optional[str] = None,
         is_archived: Optional[bool] = None,
         metadata_: Optional[Dict[str, Any]] = None,
@@ -190,6 +192,11 @@ class AssistantThreadRepository:
 
                 if project_id_provided:
                     row.project_id = project_id
+                    if not category_id_provided:
+                        row.category_id = None  # a category is project-local
+
+                if category_id_provided:
+                    row.category_id = category_id
 
                 if status is not None:
                     row.status = status
@@ -359,6 +366,7 @@ class AssistantThreadRepository:
             "title": row.title,
             "summary": row.summary,
             "project_id": row.project_id,
+            "category_id": getattr(row, "category_id", None),
             "status": row.status,
             "is_archived": bool(row.is_archived),
             "metadata_": row.metadata_ or {},

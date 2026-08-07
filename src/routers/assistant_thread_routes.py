@@ -4,9 +4,10 @@ from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, Query
 
-from authentication.dependencies import require_org, require_user
+from authentication.dependencies import require_project, require_user
 from services.assistant_project_service import AssistantProjectService
 from services.assistant_thread_service import AssistantThreadService
+from services.thread_category_service import ThreadCategoryService
 
 
 router = APIRouter(
@@ -60,16 +61,53 @@ async def delete_project(
     )
 
 
+@router.get("/categories")
+async def list_categories(ctx=Depends(require_project)):
+    """Chat categories of the ACTIVE project (phase 7)."""
+    return await ThreadCategoryService().list(project_id=ctx.project_id)
+
+
+@router.post("/categories")
+async def create_category(payload: Dict[str, Any], ctx=Depends(require_project)):
+    return await ThreadCategoryService().create(
+        project_id=ctx.project_id,
+        name=str(payload.get("name") or ""),
+        position=payload.get("position"),
+        created_by=ctx.user_id,
+    )
+
+
+@router.patch("/categories/{category_id}")
+async def update_category(category_id: str, payload: Dict[str, Any], ctx=Depends(require_project)):
+    return await ThreadCategoryService().update(
+        category_id=category_id,
+        project_id=ctx.project_id,
+        name=payload.get("name"),
+        position=payload.get("position"),
+    )
+
+
+@router.delete("/categories/{category_id}")
+async def delete_category(category_id: str, ctx=Depends(require_project)):
+    """Delete a category; its threads are kept and become uncategorised."""
+    return await ThreadCategoryService().delete(
+        category_id=category_id, project_id=ctx.project_id
+    )
+
+
 @router.get("/threads")
 async def list_threads(
     project_id: Optional[str] = None,
     include_archived: bool = False,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
-    ctx=Depends(require_org),
+    ctx=Depends(require_project),
 ):
+    # Phase 7: the sidebar shows ONLY the active project's threads — the active
+    # project (X-ND3X-Project header, personal fallback) is the default filter;
+    # an explicit query param still overrides (e.g. admin/project screens).
     return await AssistantThreadService().list_threads(
-        project_id=project_id,
+        project_id=project_id or ctx.project_id,
         include_archived=include_archived,
         limit=limit,
         offset=offset,

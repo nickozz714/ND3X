@@ -160,11 +160,28 @@ class AssistantThreadService:
         else:
             project_id = None
 
+        category_id = data.get("category_id") if "category_id" in data else None
+        if category_id:
+            # A category is project-local: it must belong to the thread's
+            # (possibly newly set) project.
+            from repository.thread_category_repository import ThreadCategoryRepository
+            cat = await ThreadCategoryRepository().get(category_id)
+            if not cat:
+                raise HTTPException(status_code=404, detail="Category not found")
+            target_project = project_id if "project_id" in data else None
+            if target_project is None:
+                current = await self.repository.get_thread(thread_id)
+                target_project = (current or {}).get("project_id")
+            if cat["project_id"] != target_project:
+                raise HTTPException(status_code=400, detail="Category belongs to another project")
+
         item = await self.repository.update_thread(
             thread_id=thread_id,
             title=data.get("title") if "title" in data else None,
             project_id=project_id,
             project_id_provided=("project_id" in data),
+            category_id=category_id,
+            category_id_provided=("category_id" in data),
             status=data.get("status") if "status" in data else None,
             is_archived=data.get("is_archived") if "is_archived" in data else None,
             metadata_=data.get("metadata") or data.get("metadata_") if ("metadata" in data or "metadata_" in data) else None,

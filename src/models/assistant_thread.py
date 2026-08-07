@@ -44,6 +44,31 @@ class AssistantProjectModel(Base):
         Index("idx_assistant_projects_domain", "domain"),
     )
 
+class ThreadCategoryModel(Base):
+    """User-defined sub-category WITHIN a project to organise chats (multi-tenancy
+    phase 7). The sidebar groups a project's threads by category; a NULL
+    category_id on a thread means "uncategorised"."""
+    __tablename__ = "thread_categories"
+
+    id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    project_id: Mapped[str] = mapped_column(
+        String(128),
+        ForeignKey("assistant_projects.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    position: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_by: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+    created_at: Mapped[str] = mapped_column(String(64), nullable=False)
+    updated_at: Mapped[str] = mapped_column(String(64), nullable=False)
+
+    __table_args__ = (
+        Index("idx_thread_categories_project", "project_id"),
+        Index("idx_thread_categories_position", "project_id", "position"),
+    )
+
+
 class AssistantThreadModel(Base):
     __tablename__ = "assistant_threads"
 
@@ -56,6 +81,15 @@ class AssistantThreadModel(Base):
     project_id: Mapped[str | None] = mapped_column(
         String(128),
         ForeignKey("assistant_projects.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+    # Phase 7: optional sub-category within the project (NULL = uncategorised).
+    # Deletion of a category keeps its threads and clears this in service code —
+    # legacy databases get the column without the FK constraint (add-only reconciler).
+    category_id: Mapped[str | None] = mapped_column(
+        String(128),
+        ForeignKey("thread_categories.id", ondelete="SET NULL"),
         nullable=True,
     )
 
@@ -75,6 +109,7 @@ class AssistantThreadModel(Base):
 
     __table_args__ = (
         Index("idx_assistant_threads_project", "project_id"),
+        Index("idx_assistant_threads_category", "category_id"),
         Index("idx_assistant_threads_status", "status"),
         Index("idx_assistant_threads_archived", "is_archived"),
         Index("idx_assistant_threads_updated", "updated_at"),
