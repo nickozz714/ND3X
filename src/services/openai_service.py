@@ -25,6 +25,7 @@ from component.config import settings
 from services.openai_usage_control import (
     estimate_openai_request_usage,
     is_context_length_error,
+    is_quota_exhausted_error,
     is_rate_limit_error,
     sleep_for_rate_limit_retry,
     GLOBAL_OPENAI_RATE_LIMITER,
@@ -555,6 +556,22 @@ class OpenAIResponsesService:
                                 error=str(e),
                             )
                             raise
+
+                        if is_quota_exhausted_error(e):
+                            # Not transient: retrying a dead account only makes the
+                            # chat look frozen. Fail fast with an actionable message.
+                            log.errorx(
+                                "responses:quota_exhausted",
+                                trace_id=trace_id,
+                                session_id=session_id,
+                                model=req.get("model"),
+                                error=str(e)[:500],
+                            )
+                            raise RuntimeError(
+                                "OpenAI-tegoed is op (insufficient_quota). Voeg credits toe "
+                                "aan het OpenAI-account of wijs in AI Models een ander model "
+                                "toe aan de chat-slot."
+                            ) from e
 
                         if is_rate_limit_error(e) and attempt < max_attempts:
                             waited_s = await sleep_for_rate_limit_retry(

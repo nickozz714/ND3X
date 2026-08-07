@@ -61,3 +61,24 @@ def test_think_tag_stream_splitter_across_deltas():
     out += s2.flush()
     assert "".join(t for k, t in out if k == "text") == "a < b en verder"
     assert all(k == "text" for k, _ in out)
+
+
+def test_quota_exhausted_is_not_retried_as_rate_limit():
+    """insufficient_quota is permanent — must be classified apart from transient
+    rate limits, anders blijft de chat in 60s-retry-lussen hangen."""
+    from services.openai_usage_control import is_quota_exhausted_error, is_rate_limit_error
+
+    class _Err(Exception):
+        status_code = 429
+        code = "insufficient_quota"
+
+    quota = _Err("Error code: 429 - You have no credits remaining (credit_balance_exhausted)")
+    assert is_quota_exhausted_error(quota) is True
+    assert is_rate_limit_error(quota) is True  # zonder de aparte check zou hij loopen
+
+    class _Rate(Exception):
+        status_code = 429
+        code = "rate_limit_exceeded"
+
+    transient = _Rate("Rate limit reached, retry after 2s")
+    assert is_quota_exhausted_error(transient) is False
