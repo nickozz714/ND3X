@@ -23,7 +23,8 @@ def db(monkeypatch):
               "mail_settings", "fabric_data_agent", "repository", "slash_command",
               "prompt_variable", "application_settings", "tenancy", "authenticate",
               "assistant_tool", "skill_tool", "assistant_skill", "skill_file",
-              "transfer", "background_task", "assistant_output_chunk", "log_entry"):
+              "transfer", "background_task", "assistant_output_chunk", "log_entry",
+              "prompt_log"):
         __import__(f"models.{m}")
     Base.metadata.create_all(eng)
     factory = sessionmaker(bind=eng)
@@ -254,3 +255,40 @@ def test_delete_category_keeps_threads(db):
     rows = db.query(AssistantThreadModel).all()
     assert {r.id for r in rows} == {"t1", "t2"}          # threads survive
     assert all(r.category_id is None for r in rows)       # uncategorised
+
+
+def test_prompt_logging_gate_and_flag(db, monkeypatch):
+    """Prompt/antwoord-logging is strikt opt-in per project: zonder vlag geen
+    log-rij, mét vlag wél. De vlag reist mee in project-dict en orgs-listing."""
+    import asyncio as _aio
+    import repository.assistant_project_repository as proj_repo_mod
+    from models.prompt_log import PromptLog
+    from services.assistant_project_service import AssistantProjectService
+    from services.assistants.ask_job_callbacks import maybe_log_prompt_turn
+
+    factory = __import__("sqlalchemy.orm", fromlist=["sessionmaker"]).sessionmaker(bind=db.get_bind())
+    import services.assistants.ask_job_callbacks as cb_mod
+    import db.database as db_mod
+    monkeypatch.setattr(db_mod, "SessionLocal", factory)
+
+    _project(db, "pl", name="Logged")
+    payload = {"project_id": "pl", "_org_id": 1, "model": "m1"}
+
+    # Default UIT → niets gelogd.
+    _aio.run(maybe_log_prompt_turn(thread_id="t-a", question="vraag?", answer="antwoord.",
+                                   model="m1", payload=payload))
+    assert db.query(PromptLog).count() == 0
+
+    # Aanzetten via de service-update (PATCH-pad) en opnieuw.
+    item = _aio.run(AssistantProjectService().update("pl", {"prompt_logging": True}))
+    assert item["prompt_logging"] is True
+    _aio.run(maybe_log_prompt_turn(thread_id="t-a", question="vraag?", answer="antwoord.",
+                                   model="m1", payload=payload))
+    row = db.query(PromptLog).one()
+    assert row.question == "vraag?" and row.answer == "antwoord." and row.project_id == "pl"
+    assert row.org_id == 1 and row.model == "m1"
+
+    # Lege antwoorden worden nooit gelogd.
+    _aio.run(maybe_log_prompt_turn(thread_id="t-a", question="x", answer="  ",
+                                   model="m1", payload=payload))
+    assert db.query(PromptLog).count() == 1

@@ -102,6 +102,16 @@ def _estimate_tokens(messages: List[Dict[str, Any]]) -> int:
     return int(chars / 3.5) + 64
 
 
+def _apply_think_level(body: Dict[str, Any], model_id: str) -> None:
+    """Attach the configured reasoning effort as Ollama's `think` level.
+    Ollama accepts low/medium/high on thinking models; minimal maps to low and
+    xhigh to high. Only sent when explicitly configured for this model."""
+    from services.providers.reasoning_effort import configured_reasoning_effort
+    eff = configured_reasoning_effort(model_id)
+    if eff:
+        body["think"] = {"minimal": "low", "xhigh": "high"}.get(eff, eff)
+
+
 class OllamaChatProvider(ChatProvider):
     supports_stream_events = True
     provider_type = "ollama"
@@ -176,6 +186,7 @@ class OllamaChatProvider(ChatProvider):
             fmt = self._to_format(response_format)
             if fmt is not None:
                 body["format"] = fmt
+        _apply_think_level(body, model_id)
 
         resp = await self._post("/api/chat", body)
         if resp.status_code >= 400:
@@ -296,6 +307,7 @@ class OllamaChatProvider(ChatProvider):
             fmt = self._to_format(response_format)
             if fmt:
                 body["format"] = fmt
+        _apply_think_level(body, model_id)
         splitter = ThinkTagStreamSplitter()
         timeout = httpx.Timeout(_client_timeout(), connect=10.0)
         client = self._client

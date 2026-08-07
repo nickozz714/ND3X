@@ -66,6 +66,8 @@ class ProviderModelBase(BaseModel):
     # Concurrent-turn threshold for the local-model queue indicator (match
     # OLLAMA_NUM_PARALLEL). None → 1.
     num_parallel: Optional[int] = None
+    # Reasoning effort: "minimal" | "low" | "medium" | "high" | "xhigh" | None → auto.
+    reasoning_effort: Optional[str] = None
 
 
 class ProviderModelCreate(ProviderModelBase):
@@ -87,6 +89,7 @@ class ProviderModelUpdate(BaseModel):
     needs_extra_guidance: Optional[bool] = None
     prompt_mode: Optional[str] = None
     num_parallel: Optional[int] = None
+    reasoning_effort: Optional[str] = None
 
 
 class ProviderModelRead(ProviderModelBase):

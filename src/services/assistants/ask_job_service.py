@@ -767,6 +767,15 @@ class AskJobService:
                     turn_id=None,
                     steps=turn_steps,
                 )
+                # Opt-in prompt/antwoord-logging per project (Usage-inzage).
+                try:
+                    from services.assistants.ask_job_callbacks import maybe_log_prompt_turn
+                    await maybe_log_prompt_turn(
+                        thread_id=thread_id, question=question,
+                        answer=out.get("answer") or "", model=model, payload=payload,
+                    )
+                except Exception:  # noqa: BLE001 — best-effort
+                    pass
             except Exception as store_exc:
                 print(f"Failed to store assistant output message: {store_exc!r}")
 

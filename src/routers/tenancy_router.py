@@ -402,6 +402,7 @@ def list_projects(ctx=Depends(require_org), db: Session = Depends(get_db)):
             "status": getattr(pr, "status", "active"),
             "is_archived": bool(getattr(pr, "is_archived", False)),
             "visibility": getattr(pr, "visibility", "org"),
+            "prompt_logging": bool(getattr(pr, "prompt_logging", False)),
             "member_count": len(effective), "grant_count": grants,
             "thread_count": threads, "team_count": team_count,
             "is_member": ctx.user_id in effective or pr.id in my_projects,

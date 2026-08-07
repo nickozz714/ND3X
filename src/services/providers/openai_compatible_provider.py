@@ -94,6 +94,16 @@ def _build_sync_client(base_url: Optional[str], api_key: Optional[str]) -> Any:
     )
 
 
+def _apply_reasoning_effort(req: Dict[str, Any], model_id: str) -> None:
+    """Attach the per-model reasoning effort (OpenAI-compatible `reasoning_effort`,
+    accepted by OpenRouter/DeepSeek-style servers). Only sent when explicitly
+    configured for this model — never a default."""
+    from services.providers.reasoning_effort import configured_reasoning_effort
+    eff = configured_reasoning_effort(model_id)
+    if eff:
+        req["reasoning_effort"] = eff
+
+
 class OpenAICompatibleChatProvider(ChatProvider):
     supports_stream_events = True
     provider_type = "openai_compatible"
@@ -136,6 +146,7 @@ class OpenAICompatibleChatProvider(ChatProvider):
                 req["response_format"] = response_format
             else:
                 req["response_format"] = {"type": "json_object"}
+        _apply_reasoning_effort(req, model_id)
         try:
             resp = await self._client.chat.completions.create(**req)
         except Exception as exc:
@@ -242,6 +253,7 @@ class OpenAICompatibleChatProvider(ChatProvider):
                 req["response_format"] = response_format
             else:
                 req["response_format"] = {"type": "json_object"}
+        _apply_reasoning_effort(req, model_id)
         splitter = ThinkTagStreamSplitter()
         stream = await self._client.chat.completions.create(**req)
         async for chunk in stream:

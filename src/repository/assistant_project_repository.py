@@ -128,6 +128,7 @@ class AssistantProjectRepository:
         status: Optional[str] = None,
         is_archived: Optional[bool] = None,
         visibility: Optional[str] = None,
+        prompt_logging: Optional[bool] = None,
         repository_url: Optional[str] = None,
         local_path: Optional[str] = None,
         metadata_: Optional[Dict[str, Any]] = None,
@@ -153,6 +154,8 @@ class AssistantProjectRepository:
                     row.is_archived = bool(is_archived)
                 if visibility is not None:
                     row.visibility = visibility
+                if prompt_logging is not None:
+                    row.prompt_logging = bool(prompt_logging)
                 if repository_url is not None:
                     row.repository_url = repository_url
                 if local_path is not None:
@@ -228,6 +231,7 @@ class AssistantProjectRepository:
             "status": row.status,
             "is_archived": bool(row.is_archived),
             "visibility": getattr(row, "visibility", "org") or "org",
+            "prompt_logging": bool(getattr(row, "prompt_logging", False)),
             "repository_url": row.repository_url,
             "local_path": row.local_path,
             "metadata_": row.metadata_ or {},

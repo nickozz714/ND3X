@@ -25,6 +25,12 @@ class AssistantProjectModel(Base):
     # "restricted" = only effective members (project_members ∪ assigned teams).
     visibility: Mapped[str] = mapped_column(String(20), nullable=False, default="org")
 
+    # Opt-in prompt/answer logging for this project (privacy-sensitive, default
+    # OFF): when enabled, every chat turn's question + answer is recorded in
+    # prompt_logs and inspectable in the Usage view. Applies to personal
+    # workspaces too — each is its own project with its own switch.
+    prompt_logging: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
     # Optional references to external systems
     repository_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     local_path: Mapped[str | None] = mapped_column(Text, nullable=True)

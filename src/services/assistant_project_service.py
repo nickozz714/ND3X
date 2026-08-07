@@ -75,6 +75,7 @@ class AssistantProjectService:
             status=data.get("status"),
             is_archived=data.get("is_archived"),
             visibility=visibility,
+            prompt_logging=data.get("prompt_logging"),
             repository_url=data.get("repository_url"),
             local_path=data.get("local_path"),
             metadata_=data.get("metadata") or data.get("metadata_"),

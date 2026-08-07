@@ -164,6 +164,7 @@ class ProviderRegistryService:
             needs_extra_guidance=m.needs_extra_guidance,
             prompt_mode=m.prompt_mode,
             num_parallel=m.num_parallel,
+            reasoning_effort=m.reasoning_effort,
         )
 
     def list_models(self, *, provider_id: Optional[int] = None, capability: Optional[str] = None) -> List[ProviderModelRead]:

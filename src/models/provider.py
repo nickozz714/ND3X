@@ -134,6 +134,10 @@ class ProviderModel(Base):
     # the queue indicator; should match the Ollama server's OLLAMA_NUM_PARALLEL.
     # None → 1. Cloud models handle concurrency themselves.
     num_parallel = Column(Integer, nullable=True)
+    # Reasoning effort for models that support it: "minimal" | "low" | "medium" |
+    # "high" | "xhigh" | None → provider default (auto). Sent as reasoning.effort
+    # (OpenAI), reasoning_effort (compatible) or think-level (Ollama).
+    reasoning_effort = Column(String(16), nullable=True)
     # For local models: not_deployed | deploying | ready | error
     deploy_state = Column(String(32), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)

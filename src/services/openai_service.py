@@ -926,6 +926,11 @@ class OpenAIResponsesService:
         wants_reasoning = self._reasoning_summary_supported(str(model_id))
         if wants_reasoning:
             req["reasoning"] = {"summary": "auto"}
+            # Per-model effort override (AI Models → Reasoning effort).
+            from services.providers.reasoning_effort import configured_reasoning_effort
+            _eff = configured_reasoning_effort(str(model_id))
+            if _eff:
+                req["reasoning"]["effort"] = _eff
         log.infox(
             "responses:ask_stream_events_start",
             model=model_id, wants_reasoning=wants_reasoning,

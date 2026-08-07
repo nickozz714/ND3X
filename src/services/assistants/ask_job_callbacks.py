@@ -750,6 +750,54 @@ async def store_assistant_output_message(
     )
 
 
+async def maybe_log_prompt_turn(
+    *,
+    thread_id: str,
+    question: str,
+    answer: str,
+    model: Optional[str],
+    payload: Dict[str, Any],
+) -> None:
+    """Opt-in prompt/answer logging (privacy-sensitive, default OFF): records the
+    turn's question + answer ONLY when the owning project has prompt_logging
+    enabled. Best-effort — must never break a turn."""
+    try:
+        project_id = payload.get("project_id") or payload.get("_project_id")
+        if not project_id or not (answer or "").strip():
+            return
+
+        def _run() -> bool:
+            from db.database import SessionLocal
+            from models.assistant_thread import AssistantProjectModel
+            from models.prompt_log import PromptLog
+            from services.system_cognition.models import utc_now_iso
+            db = SessionLocal()
+            try:
+                p = db.get(AssistantProjectModel, str(project_id))
+                if not p or not bool(getattr(p, "prompt_logging", False)):
+                    return False
+                db.add(PromptLog(
+                    org_id=payload.get("_org_id"),
+                    project_id=p.id,
+                    thread_id=thread_id,
+                    model=(model or payload.get("model") or None),
+                    question=str(payload.get("_display_question") or question or "")[:20000],
+                    answer=str(answer or "")[:40000],
+                    created_at=utc_now_iso(),
+                ))
+                db.commit()
+                return True
+            finally:
+                db.close()
+
+        import asyncio as _aio
+        logged = await _aio.to_thread(_run)
+        if logged:
+            log.infox("Prompt-log geschreven", thread_id=thread_id, project_id=str(project_id))
+    except Exception as exc:  # noqa: BLE001 — logging must never break the turn
+        log.warningx("Prompt-log schrijven mislukt", thread_id=thread_id, error=str(exc))
+
+
 def ask_job_callbacks() -> Dict[str, Any]:
     return {
         "run_ask_cb": run_ask_orchestrator,

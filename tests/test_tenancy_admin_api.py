@@ -31,7 +31,8 @@ def env():
               "mail_settings", "fabric_data_agent", "repository", "slash_command",
               "prompt_variable", "application_settings", "tenancy", "authenticate",
               "assistant_tool", "skill_tool", "assistant_skill", "skill_file",
-              "transfer", "background_task", "assistant_output_chunk", "log_entry"):
+              "transfer", "background_task", "assistant_output_chunk", "log_entry",
+              "prompt_log"):
         __import__(f"models.{m}")
     Base.metadata.create_all(eng)
     factory = sessionmaker(bind=eng)
