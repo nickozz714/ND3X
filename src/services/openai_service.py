@@ -926,11 +926,18 @@ class OpenAIResponsesService:
         wants_reasoning = self._reasoning_summary_supported(str(model_id))
         if wants_reasoning:
             req["reasoning"] = {"summary": "auto"}
+        log.infox(
+            "responses:ask_stream_events_start",
+            model=model_id, wants_reasoning=wants_reasoning,
+            request_keys=list(req.keys()),
+        )
 
         def _run(request: Dict[str, Any]) -> Iterator[Dict[str, Any]]:
+            counts: Dict[str, int] = {}
             with self.client.responses.stream(**request) as stream:
                 for event in stream:
                     etype = getattr(event, "type", None)
+                    counts[str(etype)] = counts.get(str(etype), 0) + 1
                     if etype == "response.reasoning_summary_text.delta":
                         delta = getattr(event, "delta", "")
                         if delta:
@@ -940,6 +947,7 @@ class OpenAIResponsesService:
                         if delta:
                             yield {"kind": "text", "delta": delta}
                 stream.get_final_response()
+            log.infox("responses:ask_stream_events_done", model=model_id, event_counts=counts)
 
         try:
             yield from _run(req)
