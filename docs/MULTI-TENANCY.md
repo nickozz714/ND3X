@@ -144,3 +144,37 @@ project on new threads (X-ND3X-Project, personal fallback), cognition listings
 default to the active project (`project_id=all` lifts the filter), and the
 folder-project migration runs DRY-RUN at boot until
 `FOLDER_PROJECT_MIGRATION_APPLY=true` is set.
+
+Amendment (2026-08-07): personal workspaces (domain=personal) are NOT projects —
+`/orgs/projects` excludes them entirely; the switcher pins a "Persoonlijk" entry
+from `personal_project_id` in `/orgs/me`. Deleting a personal project is refused.
+
+## 8. Teams with teeth (design, to review)
+
+Findings (2026-08): `teams`/`team_memberships` exist but NOTHING consumes them.
+Deeper: `project_members` itself is only used to resolve the personal project —
+any org member can open any org project (require_project checks org only), so
+"membership" is informational. Threads/board items carry no owner either. For
+teams to mean anything, project access must become a real model first.
+
+- **8a. Project access model** (prerequisite): `assistant_projects.visibility:
+  "org" | "restricted"` (default org = today's open behaviour, so nothing
+  changes until a project is restricted). For restricted projects,
+  `require_project` demands effective membership; `/orgs/projects` and the
+  switcher show them only to effective members (admins keep seeing all in
+  admin). Personal workspaces stay implicit (owner only).
+- **8b. Team → project assignment** (the point of teams): `project_teams`
+  (project_id FK, team_id FK, role lead|member, unique pair). **Effective
+  membership = project_members ∪ members of assigned teams.** One resolver
+  (`tenancy_service.effective_project_member_ids / is_effective_member`) used
+  by require_project, the listing and the grants UI. Joining a team instantly
+  grants its projects; leaving loses them (no copies, always resolved live).
+- **8c. Team as notification recipient** (small, independent): workflow/agent
+  notification recipients accept `team:<id>` — resolved to member emails at
+  send time (workflow_executor already templates recipients).
+- Later, explicitly out of v1: team-based capability grants (per-team skill
+  defaults), team-assigned board items, team spaces.
+
+Rollout v1 = 8a + 8b (schema via reconciler, resolver + enforcement + admin
+API/GUI: teams-picker in project detail, visibility toggle), 8c as a follow-up.
+Backward-safe: every existing project stays visibility=org.
