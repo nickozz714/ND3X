@@ -169,6 +169,135 @@ async def ensure_personal_projects(db: Session) -> None:
             log.infox("Projectloze content geadopteerd in Persoonlijk", org_id=m.org_id, rows=adopted)
 
 
+# Phase 7: a project counts as a real WORKSPACE when it has any of this content
+# or configuration of its own; otherwise it was only ever a chat folder.
+_WORKSPACE_CONTENT_TABLES = (
+    "board_item", "workflow", "repository", "transfer_records",   # content
+    "skills", "tool", "mcp_server",                               # project-owned capabilities
+    "project_skills", "project_tools", "project_members",         # grants / membership
+)
+
+
+async def migrate_folder_projects_to_categories(db: Session) -> None:
+    """Phase 7: `assistant_projects` was double-used — as the workspace project
+    AND as the chat sidebar's thread grouping. Convert legacy "chat folder"
+    projects (non-personal, NO workspace content/config of their own) into
+    thread CATEGORIES inside the org owner's personal project; their threads
+    (and thread-scoped cognition) follow. Deterministic (ordered by created_at)
+    and idempotent (a converted project is removed).
+
+    Rollout safety: dry-run by default — candidates are only LOGGED until
+    FOLDER_PROJECT_MIGRATION_APPLY=true is set."""
+    import uuid as _uuid
+    from datetime import datetime, timezone
+
+    from sqlalchemy import or_
+
+    from models.assistant_thread import (
+        AssistantProjectModel,
+        AssistantThreadModel,
+        ThreadCategoryModel,
+    )
+    from models.tenancy import OrgMembership, ProjectMember
+
+    apply_migration = bool(getattr(settings, "FOLDER_PROJECT_MIGRATION_APPLY", False))
+    now = datetime.now(timezone.utc).isoformat()
+
+    def _has_rows(table: str, project_id: str) -> bool:
+        try:
+            res = db.execute(
+                text(f"SELECT COUNT(*) FROM {table} WHERE project_id = :pid"),
+                {"pid": project_id},
+            )
+            return (res.scalar() or 0) > 0
+        except Exception:  # noqa: BLE001 — a missing table means no content
+            db.rollback()
+            return False
+
+    def _personal_project_of_org_owner(org_id: int | None) -> AssistantProjectModel | None:
+        q = (
+            db.query(AssistantProjectModel)
+            .join(ProjectMember, ProjectMember.project_id == AssistantProjectModel.id)
+            .join(OrgMembership, OrgMembership.user_id == ProjectMember.user_id)
+            .filter(AssistantProjectModel.domain == "personal",
+                    OrgMembership.role == "owner")
+        )
+        if org_id is not None:
+            q = q.filter(AssistantProjectModel.org_id == org_id,
+                         OrgMembership.org_id == org_id)
+        return q.order_by(AssistantProjectModel.created_at).first()
+
+    candidates = (
+        db.query(AssistantProjectModel)
+        .filter(or_(AssistantProjectModel.domain.is_(None),
+                    AssistantProjectModel.domain != "personal"))
+        .order_by(AssistantProjectModel.created_at)
+        .all()
+    )
+
+    converted = 0
+    for p in candidates:
+        if any(_has_rows(t, p.id) for t in _WORKSPACE_CONTENT_TABLES):
+            continue  # a real workspace project — stays a project
+        thread_count = (
+            db.query(AssistantThreadModel)
+            .filter(AssistantThreadModel.project_id == p.id)
+            .count()
+        )
+        target = _personal_project_of_org_owner(p.org_id)
+        if target is None:
+            log.warningx("Folder-project niet converteerbaar: geen persoonlijk project van de org-owner",
+                         project_id=p.id, name=p.name, org_id=p.org_id)
+            continue
+        if not apply_migration:
+            log.infox("Folder-project → categorie (DRY-RUN, zet FOLDER_PROJECT_MIGRATION_APPLY=true om toe te passen)",
+                      project_id=p.id, name=p.name, threads=thread_count, target_project=target.id)
+            continue
+
+        # Reuse an existing same-named category in the target (safety net for a
+        # previously interrupted run); otherwise append one.
+        cat = (
+            db.query(ThreadCategoryModel)
+            .filter(ThreadCategoryModel.project_id == target.id,
+                    ThreadCategoryModel.name == p.name)
+            .first()
+        )
+        if cat is None:
+            max_pos = (
+                db.query(ThreadCategoryModel)
+                .filter(ThreadCategoryModel.project_id == target.id)
+                .count()
+            )
+            cat = ThreadCategoryModel(
+                id=str(_uuid.uuid4()), project_id=target.id, name=p.name,
+                position=max_pos, created_at=now, updated_at=now,
+            )
+            db.add(cat)
+            db.flush()
+
+        db.execute(text(
+            "UPDATE assistant_threads SET project_id = :tp, category_id = :cat "
+            "WHERE project_id = :old"
+        ), {"tp": target.id, "cat": cat.id, "old": p.id})
+        # Cognition follows the threads: re-point project-scoped rows so they
+        # stay visible in the workspace the chats moved to.
+        for table in ("system_memories", "system_beliefs", "system_curiosity_jobs"):
+            try:
+                db.execute(text(f"UPDATE {table} SET project_id = :tp WHERE project_id = :old"),
+                           {"tp": target.id, "old": p.id})
+            except Exception:  # noqa: BLE001 — optional table must not sink the migration
+                db.rollback()
+        db.delete(p)
+        db.commit()
+        converted += 1
+        log.infox("Folder-project geconverteerd naar categorie",
+                  project_id=p.id, name=p.name, threads=thread_count,
+                  category_id=cat.id, target_project=target.id)
+
+    if converted:
+        log.infox("Folder-project migratie voltooid", converted=converted)
+
+
 async def ensure_user_roles_column(db: Session) -> None:
     inspector = inspect(db.bind)
     cols = {c["name"] for c in inspector.get_columns("users")}
@@ -692,6 +821,9 @@ async def run_bootstrap(db: Session) -> None:
     # Multi-tenancy phase 1: default org + memberships + org_id backfill (idempotent).
     await ensure_default_organization(db)
     await ensure_personal_projects(db)
+    # Phase 7: legacy chat-folder projects → categories (dry-run unless
+    # FOLDER_PROJECT_MIGRATION_APPLY=true).
+    await migrate_folder_projects_to_categories(db)
     await ensure_user_roles_column(db)
     await ensure_message_important_column(db)
     await ensure_message_steps_column(db)

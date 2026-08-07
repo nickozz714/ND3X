@@ -120,6 +120,70 @@ def test_thread_category_assignment_rules(db):
     assert item["category_id"] is None
 
 
+def test_folder_project_migration_dry_run_and_apply(db, monkeypatch):
+    """Legacy chat-folder projects (no workspace content) become categories in
+    the org owner's personal project; real workspace projects stay. Dry-run by
+    default; idempotent once applied."""
+    from datetime import datetime as _dt
+    from component.config import settings
+    from db.bootstrap import (
+        ensure_default_organization,
+        ensure_personal_projects,
+        migrate_folder_projects_to_categories,
+    )
+    from models.assistant_thread import (
+        AssistantProjectModel,
+        AssistantThreadModel,
+        ThreadCategoryModel,
+    )
+    from models.board import BoardItem
+
+    from models.authenticate import User
+    owner = User(email="own@b.c", password_hash="x", roles=["Admin"])
+    db.add(owner); db.commit()
+    asyncio.run(ensure_default_organization(db))
+    asyncio.run(ensure_personal_projects(db))
+    db.expire_all()
+    personal = db.query(AssistantProjectModel).filter(
+        AssistantProjectModel.domain == "personal").one()
+
+    org_id = personal.org_id
+    folder = AssistantProjectModel(id="folder", name="Werkmap", org_id=org_id,
+                                   created_at="2026-01-01", updated_at="2026-01-01")
+    workspace = AssistantProjectModel(id="ws", name="WS", org_id=org_id,
+                                      created_at="2026-01-01", updated_at="2026-01-01")
+    db.add_all([folder, workspace]); db.commit()
+    _thread(db, "ft1", project_id="folder")
+    _thread(db, "ft2", project_id="folder")
+    now = _dt.utcnow()
+    db.add(BoardItem(title="content", project_id="ws", created_at=now, updated_at=now))
+    db.commit()
+
+    # Dry-run (default): nothing changes.
+    monkeypatch.setattr(settings, "FOLDER_PROJECT_MIGRATION_APPLY", False)
+    asyncio.run(migrate_folder_projects_to_categories(db))
+    db.expire_all()
+    assert db.get(AssistantProjectModel, "folder") is not None
+    assert db.query(ThreadCategoryModel).count() == 0
+
+    # Apply: folder → category, threads follow; workspace project untouched.
+    monkeypatch.setattr(settings, "FOLDER_PROJECT_MIGRATION_APPLY", True)
+    asyncio.run(migrate_folder_projects_to_categories(db))
+    db.expire_all()
+    assert db.get(AssistantProjectModel, "folder") is None
+    assert db.get(AssistantProjectModel, "ws") is not None
+    cat = db.query(ThreadCategoryModel).one()
+    assert cat.name == "Werkmap" and cat.project_id == personal.id
+    for tid in ("ft1", "ft2"):
+        t = db.get(AssistantThreadModel, tid)
+        assert t.project_id == personal.id and t.category_id == cat.id
+
+    # Idempotent: a second apply-run changes nothing.
+    asyncio.run(migrate_folder_projects_to_categories(db))
+    db.expire_all()
+    assert db.query(ThreadCategoryModel).count() == 1
+
+
 def test_delete_category_keeps_threads(db):
     from models.assistant_thread import AssistantThreadModel
     from services.thread_category_service import ThreadCategoryService

@@ -138,3 +138,9 @@ the topbar switcher owns which project you are in.
 - Rollout: (1) schema + backfill, (2) thread routes filter by active project +
   category CRUD, (3) sidebar rebuild, (4) cognition filter + stamping, (5)
   migration of folder-projects → categories.
+
+Status (2026-08-07): steps 1–5 implemented. The ask endpoints stamp the ACTIVE
+project on new threads (X-ND3X-Project, personal fallback), cognition listings
+default to the active project (`project_id=all` lifts the filter), and the
+folder-project migration runs DRY-RUN at boot until
+`FOLDER_PROJECT_MIGRATION_APPLY=true` is set.

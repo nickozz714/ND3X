@@ -8,7 +8,7 @@ from typing import Dict, Any, Literal, Optional, List
 
 from fastapi import UploadFile, File, Form, APIRouter, Depends, HTTPException
 
-from authentication.dependencies import require_user, require_org
+from authentication.dependencies import require_user, require_org, require_project
 from component.config import settings
 from component.logging import get_logger
 from models.response_models import (
@@ -259,7 +259,7 @@ async def upload_ask_attachments(
 
 
 @router.post("/ask")
-async def ask(req: AskRequest, ctx=Depends(require_org)) -> Dict[str, Any]:
+async def ask(req: AskRequest, ctx=Depends(require_project)) -> Dict[str, Any]:
     """
     Production-safe public ask entrypoint.
 
@@ -272,6 +272,13 @@ async def ask(req: AskRequest, ctx=Depends(require_org)) -> Dict[str, Any]:
     # Phase 4: project capability grants — if the target project has skill grants,
     # the session is limited to them (no grants configured = no restriction).
     _proj = payload.get("project_id") or payload.get("_project_id") or payload.get("assistant_project_id")
+    if not _proj:
+        # Phase 7: no explicit project in the payload → the ACTIVE project
+        # (X-ND3X-Project header, personal fallback) owns the new thread, so it
+        # shows up in the workspace the user is actually looking at.
+        _proj = getattr(ctx, "project_id", None)
+        if _proj:
+            payload["project_id"] = str(_proj)
     if _proj:
         from db.database import SessionLocal as _SL
         from services.tenancy_service import project_skill_grants as _psg
@@ -341,13 +348,20 @@ async def auto_decide(req: Dict[str, Any], db: Session = Depends(get_db)) -> Dic
 
 
 @router.post("/ask/start")
-async def ask_start(req: AskRequest, ctx=Depends(require_org)) -> Dict[str, Any]:
+async def ask_start(req: AskRequest, ctx=Depends(require_project)) -> Dict[str, Any]:
     payload = req.payload or {}
     # Multi-tenancy: the run (and its thread) belongs to the caller's org.
     payload["_org_id"] = ctx.org_id
     # Phase 4: project capability grants — if the target project has skill grants,
     # the session is limited to them (no grants configured = no restriction).
     _proj = payload.get("project_id") or payload.get("_project_id") or payload.get("assistant_project_id")
+    if not _proj:
+        # Phase 7: no explicit project in the payload → the ACTIVE project
+        # (X-ND3X-Project header, personal fallback) owns the new thread, so it
+        # shows up in the workspace the user is actually looking at.
+        _proj = getattr(ctx, "project_id", None)
+        if _proj:
+            payload["project_id"] = str(_proj)
     if _proj:
         from db.database import SessionLocal as _SL
         from services.tenancy_service import project_skill_grants as _psg
@@ -402,7 +416,7 @@ async def ask_start(req: AskRequest, ctx=Depends(require_org)) -> Dict[str, Any]
 
 
 @router.post("/ask/blocking", response_model=AskResponse)
-async def ask_blocking(req: AskRequest, ctx=Depends(require_org)) -> AskResponse:
+async def ask_blocking(req: AskRequest, ctx=Depends(require_project)) -> AskResponse:
     """
     Legacy compatibility route.
 
@@ -415,6 +429,13 @@ async def ask_blocking(req: AskRequest, ctx=Depends(require_org)) -> AskResponse
     # Phase 4: project capability grants — if the target project has skill grants,
     # the session is limited to them (no grants configured = no restriction).
     _proj = payload.get("project_id") or payload.get("_project_id") or payload.get("assistant_project_id")
+    if not _proj:
+        # Phase 7: no explicit project in the payload → the ACTIVE project
+        # (X-ND3X-Project header, personal fallback) owns the new thread, so it
+        # shows up in the workspace the user is actually looking at.
+        _proj = getattr(ctx, "project_id", None)
+        if _proj:
+            payload["project_id"] = str(_proj)
     if _proj:
         from db.database import SessionLocal as _SL
         from services.tenancy_service import project_skill_grants as _psg
