@@ -11,13 +11,19 @@ def test_agentic_nd3x_only_disables_native_tools():
     cmd = prov._build_cmd("haiku", "sys prompt")
     joined = " ".join(cmd)
     assert "--permission-mode bypassPermissions" in joined
-    # Alleen de ND3X-gatewaytools toegestaan.
-    assert "--allowedTools" in cmd and "mcp__nd3x" in cmd
-    # Álle native tools expliciet geweigerd.
+    # ND3X-gatewaytools + WebSearch (altijd toegestaan) — de rest niet.
+    assert "--allowedTools" in cmd
+    allow = cmd[cmd.index("--allowedTools") + 1]
+    assert "mcp__nd3x" in allow and "WebSearch" in allow
+    # Álle native tools geweigerd, BEHALVE WebSearch; WebFetch blijft dicht.
     assert "--disallowedTools" in cmd
     disallow = cmd[cmd.index("--disallowedTools") + 1]
+    assert "WebSearch" not in disallow.split(",")
+    assert "WebFetch" in disallow.split(",")
     for names in NATIVE_TOOL_GROUPS.values():
         for tool in names.split(","):
+            if tool == "WebSearch":
+                continue
             assert tool in disallow, f"native tool {tool} niet geweigerd"
 
 

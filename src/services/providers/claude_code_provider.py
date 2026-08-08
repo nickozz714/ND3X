@@ -311,13 +311,20 @@ class ClaudeCodeChatProvider(ChatProvider):
             cmd += ["--permission-mode", "bypassPermissions"]
             if self._nd3x_only:
                 # Beveiligd toolpad: alleen de ND3X-gatewaytools; álle native
-                # tools HARD geweigerd (geen eigen Bash/Read/Edit/web). Geverifieerd:
+                # tools HARD geweigerd (geen eigen Bash/Read/Edit). Geverifieerd:
                 # --disallowedTools weigert deze in headless-modus zonder prompt/
                 # hang, ook onder bypassPermissions. Zo loopt élke I/O via ND3X →
                 # door de data-egress-guard.
-                cmd += ["--allowedTools", "mcp__nd3x"]
+                # UITZONDERING (Nick): WebSearch mag altijd — handig om iets op te
+                # zoeken en laag risico (query → zoekmachine). WebFetch blijft dicht:
+                # dat haalt een willekeurige URL op en is een exfiltratie-kanaal
+                # (…/?data=<klantdata>).
+                cmd += ["--allowedTools", "mcp__nd3x WebSearch"]
                 _native = ",".join(
-                    t for names in NATIVE_TOOL_GROUPS.values() for t in names.split(",")
+                    t
+                    for names in NATIVE_TOOL_GROUPS.values()
+                    for t in names.split(",")
+                    if t != "WebSearch"
                 )
                 cmd += ["--disallowedTools", _native]
             elif self._allowed_tools:

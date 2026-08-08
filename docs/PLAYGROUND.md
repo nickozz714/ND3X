@@ -222,7 +222,10 @@ is dus niet "de host" maar "de CLI met een eigen I/O-pad naar creds".
 
 **Oplossing (in gebruik) — uitgekleed toolpad:**
 1. De CLI mag UITSLUITEND `mcp__nd3x`-tools; z'n native tools (Bash, Read,
-   Glob, Grep, Edit, Write, NotebookEdit, WebSearch, WebFetch) staan HARD uit.
+   Glob, Grep, Edit, Write, NotebookEdit, WebFetch) staan HARD uit. Enige
+   uitzondering: **WebSearch mag altijd** (handig om iets op te zoeken, laag
+   risico: query → zoekmachine). WebFetch blijft dicht — dat haalt een
+   willekeurige URL op en is een exfiltratie-kanaal (`…/?data=<klantdata>`).
    Zo heeft hij geen eigen I/O-pad — elke lees/uitvoer loopt via ND3X en dus
    door de data-guard. Mechanisme: `--allowedTools mcp__nd3x` +
    `--disallowedTools <native>` + `--permission-mode bypassPermissions` (zodat
@@ -263,7 +266,8 @@ is NIET nodig. Geregressietest in `tests/test_playground_cli_isolation.py`
 **Normale (niet-gekoppelde) CLI-chat — beslissing Nick: ALTIJD uitgekleed.**
 `nd3x_only=True` staat onvoorwaardelijk aan, ook zonder playground. Een normale
 CLI-chat heeft dus ALLEEN `mcp__nd3x`-tools (Fabric, board, skills, MCP-servers)
-— geen native Bash/Read/Edit/Write/Glob/Grep/web en GEEN `system__shell_exec`
+plus WebSearch — geen native Bash/Read/Edit/Write/Glob/Grep/WebFetch en GEEN
+`system__shell_exec`
 (die exposeert de gateway alleen bij `ND3X_GATEWAY_PLAYGROUND`). Rationale: in
 een normale chat is er geen playground-sandbox en dus geen data-guard tussen
 host-output en de LLM; met native tools zou de CLI host-creds kunnen lezen en
