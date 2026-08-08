@@ -56,10 +56,20 @@ def my_orgs(ctx=Depends(require_org), db: Session = Depends(get_db)):
                 ProjectMember.user_id == ctx.user_id)
         .first()
     )
+    # Upgraders: draait de actieve org nog op de bootstrap-default (naam én
+    # slug onaangeraakt), dan is de organisatie-setup nooit gedaan — de FE
+    # toont admins/owners dan de organisatie-stap van de wizard opnieuw.
+    active = db.get(Organization, ctx.org_id)
+    org_setup_required = bool(
+        active is not None
+        and active.slug == "default"
+        and active.name == "Default Organization"
+    )
     return {
         "active_org_id": ctx.org_id,
         "org_role": ctx.org_role,
         "personal_project_id": personal.id if personal else None,
+        "org_setup_required": org_setup_required,
         "orgs": [{"id": o.id, "name": o.name, "slug": o.slug, "role": m.role} for m, o in rows],
     }
 
@@ -117,6 +127,15 @@ def update_org(body: OrgUpdate, ctx=Depends(require_org), db: Session = Depends(
         if not name:
             raise HTTPException(status_code=400, detail="Name is required")
         org.name = name
+        if org.slug == "default":
+            # Eerste echte naamkeuze (upgrader-setup): slug volgt de naam zodat
+            # org_setup_required oplost; alleen zolang de bootstrap-slug er staat.
+            import re as _re
+            slug = _re.sub(r"[^a-z0-9-]+", "-", name.lower()).strip("-")[:80] or "org"
+            taken = db.query(Organization).filter(
+                Organization.slug == slug, Organization.id != org.id).count()
+            if not taken:
+                org.slug = slug
     db.commit()
     return {"id": org.id, "name": org.name, "slug": org.slug}
 
