@@ -127,13 +127,8 @@ def delete_skill_file(
     assert_expert_role(user)
     return SkillFileService(db).delete_skill_file(skill_id, file_id)
 
-@router.get("/{skill_id}", response_model=SkillRead)
-def get_skill(
-    skill_id: int,
-    db: Session = Depends(get_db),
-):
-    return SkillService(db).get_by_id(skill_id)
-
+# NB: het literale pad /full MOET vóór /{skill_id} geregistreerd staan —
+# anders matcht FastAPI "full" als skill_id en faalt de lijst met een 422.
 @router.get("/full", response_model=list[SkillWithRelations])
 def list_skills_with_relations(
     skip: int = 0,
@@ -146,6 +141,14 @@ def list_skills_with_relations(
         limit=limit,
         include_disabled=include_disabled,
     )
+
+
+@router.get("/{skill_id}", response_model=SkillRead)
+def get_skill(
+    skill_id: int,
+    db: Session = Depends(get_db),
+):
+    return SkillService(db).get_by_id(skill_id)
 
 
 @router.get("/{skill_id}/full", response_model=SkillWithRelations)

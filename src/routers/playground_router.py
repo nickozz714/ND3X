@@ -215,6 +215,21 @@ async def playground_terminal(websocket: WebSocket, playground_id: str, token: s
             await websocket.send_text("\r\n[Playground niet gevonden]\r\n")
             await websocket.close(code=4404)
             return
+        # Projectniveau (de WS valt buiten de X-ND3X-Project-header): voor een
+        # BESLOTEN project moet de gebruiker effectief lid zijn (admins niet).
+        try:
+            from models.assistant_thread import AssistantProjectModel
+            from services.tenancy_service import is_effective_member
+            proj = db.get(AssistantProjectModel, p.project_id) if p.project_id else None
+            is_admin = any(str(r).lower() == "admin" for r in (claims.get("roles") or []))
+            if (proj is not None and getattr(proj, "visibility", "org") == "restricted"
+                    and not is_admin
+                    and not is_effective_member(db, proj.id, int(claims.get("sub", 0)))):
+                await websocket.send_text("\r\n[Geen toegang tot dit project]\r\n")
+                await websocket.close(code=4403)
+                return
+        except Exception:  # noqa: BLE001 — check mag de terminal niet slopen bij schemadrift
+            pass
         if p.status != "running" or not p.container_id:
             await websocket.send_text("\r\n[Playground draait niet — start hem eerst]\r\n")
             await websocket.close(code=4409)
