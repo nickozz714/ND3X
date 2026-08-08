@@ -1122,6 +1122,31 @@ class AssistantPipelineRunner:
         # (Claude Code now, Codex later) runs the chat turn in agent mode.
         from services.providers.execution_mode import is_cli_agent_type
         if is_cli_agent_type(_cc_type):
+            # HARDE ISOLATIE: is dit gesprek aan een playground gekoppeld, dan
+            # mag NIETS op de host draaien. Een CLI-agent (Claude Code) start
+            # z'n eigen proces met host-werkmap en omzeilt de container-
+            # routering volledig — dat zou een lek zijn. We weigeren dan liever
+            # dan stil op de host uit te voeren. (Het in-de-container draaien van
+            # de CLI is een aparte, geplande uitbreiding.)
+            try:
+                from services.playground.execution_context import active_playground_id as _apid
+                _bound_pg = _apid()
+            except Exception:  # noqa: BLE001
+                _bound_pg = None
+            if _bound_pg:
+                self.trace_fn(
+                    trace, thread_id=session_id, turn_id=turn_id,
+                    type="planner_call_error",
+                    summary="CLI-agent geweigerd in playground-gebonden gesprek",
+                    data={"assistant": assistant_name, "model": model, "playground_id": _bound_pg},
+                    progress_cb=progress_cb,
+                )
+                raise RuntimeError(
+                    "Dit gesprek is aan een playground gekoppeld, maar het gekozen model is een "
+                    "CLI-agent (bijv. Claude Code) die op de host zou draaien. Om te garanderen "
+                    "dat álles in de container gebeurt, is dat hier geblokkeerd. Kies in AI Models "
+                    "→ Routing een gewoon (niet-CLI) model voor de chat-planner; de agent draait dan "
+                    "z'n shell-acties in de playground. (De CLI-agent in de container draaien komt later.)")
             from db.database import SessionLocal
             from services.assistants.claude_code_chat_agent import ClaudeCodeChatAgent
             # Give the agent the CLEAN conversation (history + the question), NOT

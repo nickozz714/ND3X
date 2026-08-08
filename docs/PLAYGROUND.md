@@ -176,3 +176,42 @@ daarachter draaien? Bevindingen/ontwerprichting:
   secret-/Transfer-mechanisme (geen nieuwe infra). (a) pas als er echt een
   grafische desktop nodig is; dan Guacamole als aparte, apart-beveiligde dienst
   ontwerpen. Beide expliciet buiten de huidige scope gehouden.
+
+## Host-isolatie bij een gekoppeld gesprek (2026-08-08)
+
+Eis (Nick): zodra een chat-thread aan een playground hangt, moet ÁLLES in de
+container draaien — niets op de host, ook geen CLI-agent. Audit van alle
+uitvoeringspaden + de afgedwongen regels:
+
+**Nu afgedwongen (geen host-uitvoering meer bij een binding):**
+- `system__shell_exec` → routeert naar de container (bestond al; de normale
+  ReAct-loop erft de contextvar via create_task, ook voor subagents/dispatch).
+- `shell__*` (host-scripts) → geblokkeerd.
+- `repo__*` (git op de host tegen host-clones) → geblokkeerd; de agent gebruikt
+  git in /workspace via system__shell_exec + de publisher-sidecar om te pushen.
+- Host-subprocess-tools `pdf__render`, `image__generate`, `transfer_run_route`,
+  `transfer_test_endpoint`, `transfer_define_connector`, `system__az_login`
+  → geblokkeerd (draaien pandoc/latex, connector-runtimes of `az` op de host).
+- **CLI-agent (Claude Code) in agent-mode → geweigerd** in een gebonden gesprek
+  (pipeline_runner): die start z'n eigen proces met host-werkmap en omzeilt de
+  routering volledig. De gebruiker kiest een gewoon (niet-CLI) chat-planner-
+  model; de agent draait dan z'n shell in de container. Tegelijk vervalt
+  daarmee het gateway-context-lek (de MCP-gateway/HTTP-brug draait alleen bij
+  een CLI-run).
+
+**Bewust NIET geblokkeerd** (project-data/API, geen host-code-uitvoering):
+text__*/file_* (ND3X-projectdocstore), board__*, workflow__*, secret__list,
+fabric_data_agent_query, web_search, task__*. Deze raken de projectstore/DB,
+niet de host-uitvoeringsomgeving.
+
+**Geplande uitbreidingen (om de CLI-agent te ONDERSTEUNEN i.p.v. te weigeren):**
+1. **Claude Code CLI ín de container draaien** — de CLI + MCP-gateway in de
+   image, of via `docker exec` met /workspace als werkmap; inclusief OAuth-
+   token-injectie in de container. Dan werkt agent-mode ook onder een binding.
+2. **Gateway-context-propagatie** — het playground-id meesturen door
+   `--mcp-config` env → gateway → HTTP-body naar `/api/internal/mcp/execute`,
+   en daar via set_active_playground in de request-context zetten. Nodig zodra
+   (1) er is, zodat mcp__nd3x__system__shell_exec ook vanuit de CLI de container
+   raakt.
+3. **git/pdf/transfer in de container** — vergt die runtimes in de image;
+   voorlopig geblokkeerd i.p.v. gerouteerd (pragmatische keuze).
