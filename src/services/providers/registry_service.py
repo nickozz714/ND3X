@@ -402,11 +402,27 @@ class ProviderRegistryService:
             return False
 
     def resolve_slot(self, slot: str) -> Optional[ResolvedModel]:
-        """Resolve a routing slot to a concrete enabled provider+model, or None."""
-        a = self.db.query(CapabilityAssignment).filter(CapabilityAssignment.slot == slot).first()
-        if a is None or a.provider_model_id is None:
-            return None
-        pm = a.provider_model
+        """Resolve a routing slot to a concrete enabled provider+model, or None.
+        Een PROJECT-override (project_routing, gezet door projectleden) wint van
+        de org-toewijzing; geen override = het slot erft de organisatie."""
+        pm = None
+        try:
+            from services.providers.routing_context import routing_project_id
+            project_id = routing_project_id()
+            if project_id:
+                from models.tenancy import ProjectRouting
+                override = (self.db.query(ProjectRouting)
+                            .filter(ProjectRouting.project_id == project_id,
+                                    ProjectRouting.slot == slot).first())
+                if override is not None:
+                    pm = self.db.get(ProviderModel, override.provider_model_id)
+        except Exception:  # noqa: BLE001 — routing mag nooit een turn breken
+            pm = None
+        if pm is None:
+            a = self.db.query(CapabilityAssignment).filter(CapabilityAssignment.slot == slot).first()
+            if a is None or a.provider_model_id is None:
+                return None
+            pm = a.provider_model
         if pm is None or not pm.enabled:
             return None
         p = pm.provider

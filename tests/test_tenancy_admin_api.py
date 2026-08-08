@@ -318,3 +318,60 @@ def test_project_models_routing_roundtrip(env):
     env.login("member")
     assert env.client.put(f"/orgs/projects/{p['id']}/models",
                           json={"provider_model_ids": [m1.id]}).status_code == 403
+
+
+def test_project_routing_override_wins_and_member_can_set(env):
+    """Project-routing: een slot-override van het project wint van de org-
+    toewijzing in resolve_slot; effectieve projectleden mogen 'm zetten zonder
+    admin; null verwijdert de override (erft weer)."""
+    from datetime import datetime as _dt
+    from models.provider import CapabilityAssignment, Provider, ProviderModel
+    from services.providers.registry_service import ProviderRegistryService
+    from services.providers.routing_context import routing_project_id, set_routing_project
+
+    now = _dt.utcnow()
+    prov = Provider(name="p", provider_type="openai", enabled=True, org_id=env.org.id,
+                    created_at=now, updated_at=now)
+    env.db.add(prov); env.db.commit()
+    org_model = ProviderModel(provider_id=prov.id, model_id="gpt-5.5", capability="chat",
+                              enabled=True, created_at=now, updated_at=now)
+    proj_model = ProviderModel(provider_id=prov.id, model_id="qwen3:14b", capability="chat",
+                               enabled=True, created_at=now, updated_at=now)
+    env.db.add_all([org_model, proj_model]); env.db.commit()
+    env.db.add(CapabilityAssignment(slot="chat.planner", provider_model_id=org_model.id,
+                                    org_id=env.org.id)); env.db.commit()
+
+    p = env.client.post("/orgs/projects", json={"name": "Route"}).json()
+    uid = env.users["member"].id
+    env.client.post(f"/orgs/projects/{p['id']}/members", json={"user_id": uid})
+
+    reg = ProviderRegistryService(env.db)
+    # Zonder context/override: org-routing.
+    set_routing_project(None)
+    assert reg.resolve_slot("chat.planner").model_id == "gpt-5.5"
+
+    # Projectlid (géén admin) zet de override.
+    env.login("member")
+    r = env.client.put(f"/orgs/projects/{p['id']}/routing",
+                       json={"slots": {"chat.planner": proj_model.id}})
+    assert r.status_code == 200 and r.json()["slots"]["chat.planner"] == proj_model.id
+    # Niet-lid zonder admin wordt geweigerd.
+    env.client.delete(f"/orgs/projects/{p['id']}/members/{uid}")  # member is geen admin → 403
+    env.login("owner"); env.client.delete(f"/orgs/projects/{p['id']}/members/{uid}")
+    env.login("member")
+    assert env.client.put(f"/orgs/projects/{p['id']}/routing",
+                          json={"slots": {"chat.planner": proj_model.id}}).status_code == 403
+    env.login("owner")
+
+    # Mét projectcontext wint de override; ander project erft gewoon.
+    set_routing_project(p["id"])
+    assert reg.resolve_slot("chat.planner").model_id == "qwen3:14b"
+    set_routing_project("ander-project")
+    assert reg.resolve_slot("chat.planner").model_id == "gpt-5.5"
+
+    # null verwijdert de override → erft weer.
+    env.client.put(f"/orgs/projects/{p['id']}/routing", json={"slots": {"chat.planner": None}})
+    set_routing_project(p["id"])
+    assert reg.resolve_slot("chat.planner").model_id == "gpt-5.5"
+    set_routing_project(None)
+    assert routing_project_id() is None

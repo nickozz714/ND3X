@@ -711,6 +711,14 @@ class AskJobService:
                 extra=mapped,
             )
 
+        # Project-routing: het actieve project van deze run bepaalt eventuele
+        # slot-overrides (project_routing). Contextvar — parallelle runs kruisen niet.
+        try:
+            from services.providers.routing_context import set_routing_project
+            set_routing_project(payload.get("project_id") or payload.get("_project_id"))
+        except Exception:  # noqa: BLE001
+            pass
+
         # Playground-binding (fase 2): is deze thread aan een playground
         # gekoppeld, dan zet de contextvar de uitvoeringscontext voor de hele
         # run — de builtin shell/file-tools routeren dan naar de container.

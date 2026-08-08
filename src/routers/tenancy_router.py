@@ -568,3 +568,57 @@ def set_project_models(project_id: str, body: ProjectModelsIn, ctx=Depends(requi
         db.add(ProjectModel(project_id=project_id, provider_model_id=int(mid)))
     db.commit()
     return project_models(project_id, ctx, db)
+
+
+# ── project routing (slot-overrides; door projectleden instelbaar) ───────────
+
+def _require_project_member_or_admin(db: Session, ctx, project_id: str) -> None:
+    """Routing is een werk-instelling van het project: effectieve leden mogen
+    'm zetten, org-admins ook. Anderen niet."""
+    if ctx.org_role in ("owner", "admin"):
+        return
+    from services.tenancy_service import is_effective_member
+    if not is_effective_member(db, project_id, ctx.user_id):
+        raise HTTPException(status_code=403, detail="Alleen projectleden kunnen de routing instellen")
+
+
+@router.get("/projects/{project_id}/routing")
+def project_routing(project_id: str, ctx=Depends(require_org), db: Session = Depends(get_db)):
+    """Slot-overrides van dit project. Ontbrekend slot = erft de org-routing."""
+    from models.tenancy import ProjectRouting
+    _project_in_org(db, ctx, project_id)
+    rows = db.query(ProjectRouting).filter(ProjectRouting.project_id == project_id).all()
+    return {"slots": {r.slot: r.provider_model_id for r in rows}}
+
+
+class ProjectRoutingIn(BaseModel):
+    slots: dict[str, Optional[int]]
+
+
+@router.put("/projects/{project_id}/routing")
+def set_project_routing(project_id: str, body: ProjectRoutingIn, ctx=Depends(require_org), db: Session = Depends(get_db)):
+    """Zet/verwijder slot-overrides (null = override weg → erft org). Alleen de
+    meegegeven slots worden geraakt."""
+    from models.provider import ProviderModel as _PM
+    from models.tenancy import ProjectRouting
+    _project_in_org(db, ctx, project_id)
+    _require_project_member_or_admin(db, ctx, project_id)
+    for slot, model_pk in (body.slots or {}).items():
+        slot = (slot or "").strip()
+        if not slot:
+            continue
+        existing = (db.query(ProjectRouting)
+                    .filter(ProjectRouting.project_id == project_id,
+                            ProjectRouting.slot == slot).first())
+        if model_pk is None:
+            if existing:
+                db.delete(existing)
+            continue
+        if db.get(_PM, int(model_pk)) is None:
+            raise HTTPException(status_code=404, detail=f"Model {model_pk} bestaat niet")
+        if existing:
+            existing.provider_model_id = int(model_pk)
+        else:
+            db.add(ProjectRouting(project_id=project_id, slot=slot, provider_model_id=int(model_pk)))
+    db.commit()
+    return project_routing(project_id, ctx, db)

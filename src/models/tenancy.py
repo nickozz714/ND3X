@@ -83,6 +83,20 @@ class OrgInvite(Base):
 
 # ── Projects (assistant_projects) — membership & capability grants ────────────
 
+class ProjectRouting(Base):
+    """Routing-slot-override op PROJECT-niveau: dit project draait slot X op
+    model Y in plaats van de org-toewijzing. Geen rij = het slot ERFT de
+    organisatie. Instelbaar door effectieve projectleden (geen admin nodig)."""
+    __tablename__ = "project_routing"
+    __table_args__ = (UniqueConstraint("project_id", "slot", name="uq_project_routing"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("assistant_projects.id", ondelete="CASCADE"), index=True, nullable=False)
+    slot: Mapped[str] = mapped_column(String(64), nullable=False)
+    provider_model_id: Mapped[int] = mapped_column(ForeignKey("provider_models.id", ondelete="CASCADE"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
+
+
 class ProjectModel(Base):
     """AI-modellen die op PROJECT-niveau zijn aangezet (routing). De organisatie
     bepaalt welke providers/modellen bestaan; een project zonder rijen ERFT de

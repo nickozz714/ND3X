@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from authentication.dependencies import require_project, require_user
+from authentication.dependencies import require_admin_user, require_project, require_user
 from db.database import get_db
 from services.providers.registry_service import ProviderRegistryService
 from services.usage_service import UsageService, _month_start_ts
@@ -44,7 +44,7 @@ def thread_usage(thread_id: str, model: Optional[str] = None, db: Session = Depe
 
 
 @router.get("/sessions")
-def usage_sessions(period: str = "month", db: Session = Depends(get_db)):
+def usage_sessions(period: str = "month", db: Session = Depends(get_db), user=Depends(require_admin_user)):
     since = _month_start_ts() if period == "month" else None
     return UsageService(db).sessions(since_ts=since)
 
@@ -57,7 +57,7 @@ def thread_breakdown(thread_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/summary")
-def usage_summary(period: str = "month", db: Session = Depends(get_db)):
+def usage_summary(period: str = "month", db: Session = Depends(get_db), user=Depends(require_admin_user)):
     since = _month_start_ts() if period == "month" else None
     return UsageService(db).summary(since_ts=since)
 
