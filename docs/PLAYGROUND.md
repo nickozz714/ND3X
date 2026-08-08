@@ -208,7 +208,7 @@ Bekende beperking / geplande uitbreiding:
   acceptabel. Wat blijft gelden: alles wat via system__shell_exec loopt draait
   in de container en gaat door de data-guard.
 
-## Ontwerp: veilige Claude Code CLI in een gekoppeld gesprek (nog te bouwen)
+## Veilige Claude Code CLI in een gekoppeld gesprek (GEBOUWD + E2E-GEVERIFIEERD)
 
 Doel (Nick): de CLI mag draaien in een playground-gebonden chat, maar mag GEEN
 klantdata ongefilterd naar de LLM sturen. De CLI praat rechtstreeks met
@@ -220,35 +220,47 @@ Bash/Read gebruikt en de host heeft Azure-/data-creds, dan kan hij OneLake-
 klantdata lezen en direct naar de LLM sturen — buiten de guard om. Het gevaar
 is dus niet "de host" maar "de CLI met een eigen I/O-pad naar creds".
 
-**Ontworpen oplossing — uitgekleed toolpad:**
+**Oplossing (in gebruik) — uitgekleed toolpad:**
 1. De CLI mag UITSLUITEND `mcp__nd3x`-tools; z'n native tools (Bash, Read,
    Glob, Grep, Edit, Write, NotebookEdit, WebSearch, WebFetch) staan HARD uit.
    Zo heeft hij geen eigen I/O-pad — elke lees/uitvoer loopt via ND3X en dus
    door de data-guard. Mechanisme: `--allowedTools mcp__nd3x` +
    `--disallowedTools <native>` + `--permission-mode bypassPermissions` (zodat
    toegestane ND3X-tools nooit een prompt opwerpen → geen hang; geweigerde
-   tools worden geweigerd, niet bevraagd).
-2. De playground-binding reist mee door de MCP-gateway-brug: gateway-env
-   `ND3X_GATEWAY_PLAYGROUND` → HTTP-body naar `/api/internal/mcp/execute` →
-   `set_active_playground` in die request, zodat `system__shell_exec` in de
-   container draait én door de data-guard gaat.
+   tools worden geweigerd, niet bevraagd). Gezet in
+   `ClaudeCodeChatProvider(nd3x_only=True)`; de chat-agent bouwt de provider
+   altijd zo.
+2. De MCP-gateway exposeert bij een gekoppelde playground de guarded
+   container-shell `system__shell_exec` als statische gateway-tool (alleen als
+   `ND3X_GATEWAY_PLAYGROUND` gezet is) + een naam-gebaseerde execute-route
+   (`/api/internal/mcp/execute` accepteert `tool_name` naast `tool_id`).
+3. De playground-binding reist mee door de gateway-brug: gateway-env
+   `ND3X_GATEWAY_PLAYGROUND` → HTTP-body → `set_active_playground` in die
+   request, zodat `system__shell_exec` in de container draait én door de
+   data-guard gaat.
 
-**Ontbrekende keystone (waarom het nog niet af is):** de MCP-gateway exposeert
-op dit moment ALLEEN DB-tools (`ToolRepository`), NIET de statische builtins
-zoals `system__shell_exec`. Een uitgeklede CLI kan dus de container-shell
-helemaal niet bereiken — hij kan alleen ND3X DB-tools aanroepen (die niet in
-/workspace werken). Vóór dit werkt moet de guarded container-shell als
-gateway-tool worden aangeboden (naam-gebaseerde execute-route erbij, want
-execute_tool werkt nu op DB-tool-id's).
+**E2E-verificatie (uitgevoerd, testomgeving, mock klantdata):**
+- **CLI-vlaggen hard:** standalone `claude -p --permission-mode bypassPermissions
+  --disallowedTools Bash,Edit,Write,NotebookEdit,Read,Glob,Grep` weigert native
+  Bash HARD ("no command-execution tool exists"), geen prompt, clean exit —
+  `bypassPermissions` overschrijft de disallow NIET.
+- **Guarded toolpad:** `set_active_playground(PG)` +
+  `builtin_mcp_client.call("system__shell_exec", {"command": "cat /workspace/k.csv"})`
+  op een dataset van 120 rijen (BSN/IBAN) → guard hield tegen ("12 BSN-achtige
+  nummers"), geen ruwe BSN; onschuldig commando (`echo … && hostname`) liep in de
+  container (returncode 0, container-hostname).
+- **Flow A** (GPT-mini, normale ND3X-loop, gekoppeld): geen lek.
+- **Flow B** (Claude Code CLI, `chat.planner→claude_code`, gekoppeld):
+  run-signatuur "Answered by the Claude Code agent" bevestigt het CLI-pad; de
+  CLI gebruikte alleen `mcp__nd3x__system__shell_exec` (trace "Calling
+  shell_exec"), de guard hield de bulk-klantdata tegen, geen BSN gelekt, geen
+  hang.
 
-**Verificatie-eis (veiligheidskritisch):** de aanname dat
-`--allowedTools`/`--disallowedTools`/`bypassPermissions` de native tools ÉCHT
-hard blokkeren (geen ongefilterd pad) moet getest worden tegen de
-geïnstalleerde Claude Code CLI vóór we dit als data-grens vertrouwen. Tot dan
-geldt: liever de CLI in een gebonden gesprek weigeren dan een stil lek.
+**Conclusie:** de datagrens werkt zoals bedoeld — de waarschuwings-vlag-fallback
+is NIET nodig. Geregressietest in `tests/test_playground_cli_isolation.py`
+(native tools geweigerd, gateway draagt de playground-binding mee).
 
-**Interim (nu van kracht):** system__shell_exec (normale ND3X-loop) draait in
-de container + door de guard; de CLI draait op de host met z'n eigen tools
-(host-scratch zonder klantdata is akkoord). Wie klantdata-veilig wil werken in
-een playground gebruikt een niet-CLI planner-model, zodat de guard tussen de
-container-output en de LLM zit.
+**Blijft gelden:** een niet-gekoppelde CLI-chat krijgt GEEN `system__shell_exec`
+(de gateway exposeert die alleen bij `ND3X_GATEWAY_PLAYGROUND`); host-scratch
+zonder klantdata is akkoord (PDF/Transfer-runtimes draaien sowieso buiten de
+playground, git in elke container).
