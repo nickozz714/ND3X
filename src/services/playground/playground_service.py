@@ -343,6 +343,63 @@ class PlaygroundService:
         self._touch(p)
         return {"ok": True, "path": target, "bytes": len((content or "").encode('utf-8'))}
 
+    async def az_login(
+        self, playground_id: str, *,
+        project_id: Optional[str] = None,
+        az_dir: str = "/root/.azure",
+        files: Optional[Dict[str, str]] = None,
+    ) -> Dict[str, Any]:
+        """Azure-login in de container: schrijf de az-tokenbestanden naar
+        ``~/.azure`` (msal_token_cache.json + azureProfile.json, optioneel
+        service_principal_entries.json) — exact hetzelfde patroon als ND3X'
+        eigen az-login-import. Zonder ``files`` wordt de HUIDIGE az-sessie van
+        de ND3X-host doorgegeven. De az CLI moet in de image aanwezig zijn
+        (of door de agent geïnstalleerd worden); de tokens werken los daarvan.
+
+        Beveiliging: de tokens gaan via exec-stdin de container in — niet in
+        argv en niet naar de LLM; ze worden niet op de playground-rij bewaard."""
+        p = self.get(playground_id, project_id=project_id)
+        cid = self._require_running(p)
+
+        payload: Dict[str, str] = {}
+        if files:
+            # Alleen de bekende az-bestandsnamen toestaan.
+            for name in ("msal_token_cache.json", "azureProfile.json", "service_principal_entries.json"):
+                if files.get(name):
+                    payload[name] = files[name]
+        else:
+            import os as _os
+            from pathlib import Path as _Path
+            host_dir = _Path(_os.environ.get("AZURE_CONFIG_DIR", _Path.home() / ".azure"))
+            for name in ("msal_token_cache.json", "azureProfile.json", "service_principal_entries.json"):
+                fp = host_dir / name
+                if fp.exists():
+                    try:
+                        payload[name] = fp.read_text(encoding="utf-8")
+                    except Exception:  # noqa: BLE001
+                        pass
+        if not payload.get("msal_token_cache.json") or not payload.get("azureProfile.json"):
+            raise HTTPException(
+                status_code=400,
+                detail="Geen az-sessie beschikbaar: log eerst in op de ND3X-host (Azure Login) of geef de tokenbestanden mee.")
+
+        safe_dir = az_dir if az_dir.startswith("/") and ".." not in az_dir.split("/") else "/root/.azure"
+        await self.runtime.exec(cid, ["sh", "-c", f"mkdir -p '{safe_dir}'"], timeout=15)
+        written = []
+        for name, content in payload.items():
+            res = await self.runtime.exec(
+                cid, ["sh", "-c", f"cat > '{safe_dir}/{name}'"],
+                stdin=content.encode("utf-8"), timeout=20)
+            if res["exit_code"] == 0:
+                written.append(name)
+        self._touch(p)
+        return {
+            "ok": bool(written),
+            "az_dir": safe_dir,
+            "written": written,
+            "hint": f"Zet in de container AZURE_CONFIG_DIR={safe_dir} als je een ander pad gebruikt; controleer met 'az account show'.",
+        }
+
     async def publish(
         self, playground_id: str, *,
         project_id: Optional[str] = None,

@@ -132,3 +132,47 @@ enforcement-mechanisme (fase 4/6/7 + Teams v1).
   systeempakketten). Besluit: no-new-privileges + caps + geïsoleerd volume is
   de v1-hardening; non-root wordt heroverwogen zodra er per-preset non-root
   images zijn (bv. met pre-installed toolchains).
+
+## Fase 5 (2026-08-08): Azure-login per container + RDP-onderzoek
+
+### Azure-login doorgeven (GEBOUWD)
+`POST /playgrounds/{id}/az-login` geeft een az-sessie aan de container. Het
+hergebruikt exact het bestaande ND3X az-login-patroon: az bewaart zijn sessie
+als bestanden in `~/.azure` (`msal_token_cache.json` + `azureProfile.json`,
+optioneel `service_principal_entries.json`); de refresh-token daarin laat az
+zelf nieuwe access-tokens ophalen. Het endpoint:
+- **zonder body** → kopieert de HUIDIGE az-sessie van de ND3X-host
+  (`AZURE_CONFIG_DIR`/`~/.azure`) naar de container-`~/.azure`;
+- **met `files`** → schrijft meegegeven tokenbestanden (dezelfde namen), zodat
+  een gebruiker zijn lokaal-gegenereerde `az login`-sessie kan doorgeven.
+De tokens gaan via `exec`-stdin naar binnen (niet in argv, niet naar de LLM) en
+worden nergens op de playground-rij bewaard. Voorwaarde: de `az` CLI moet in de
+image staan (of door de agent geïnstalleerd worden) — de tokens werken los van
+de CLI-installatie. FE: knop "Azure-login doorgeven" in het playground-detail.
+
+Vervolg (op de plank): een gestandaardiseerde/getemplatede **Transfer** voor
+az-token-sync (pc van de gebruiker of een andere machine → playground óf ND3X
+zelf), met ondersteuning voor meerdere profielen — zodat token-sync een
+herbruikbare route wordt i.p.v. een handmatige actie.
+
+### Playground via RDP-sessie (ONDERZOEK — nog NIET bouwen)
+Vraag: soms vereist toegang een interactieve RDP-login; kan een playground
+daarachter draaien? Bevindingen/ontwerprichting:
+- **Twee heel verschillende dingen.** (a) De playground zelf via RDP bedienen
+  (grafische desktop i.p.v. terminal), of (b) de playground laten inloggen op
+  een EXTERNE Windows/RDP-host om daar bij data/tools te komen. (b) is wat de
+  use-case ("soms moeten we inloggen in een RDP-sessie voor toegang") suggereert.
+- **Voor (a)** zou de container een desktop + RDP/VNC-server moeten draaien
+  (xrdp of een Kasm/Guacamole-achtige stack) en de FE een web-RDP-client
+  (Apache Guacamole `guacd` + guacamole-client, of noVNC). Zwaar: extra
+  sidecar-container(s), veel geheugen, en het huidige harde beveiligingsmodel
+  (no-new-privileges, caps, geen host-mounts) moet opnieuw tegen het licht.
+- **Voor (b)** heeft de container een RDP-CLIENT nodig (`xfreerdp`) + credentials;
+  dan is dit eerder een credential-/token-doorgeefprobleem (zie de az-login- en
+  Transfer-aanpak hierboven) dan een nieuwe runtime. Interactieve MFA op de
+  RDP-host blijft het lastige punt.
+- **Voorstel volgorde als we dit oppakken:** eerst (b) met `xfreerdp` in een
+  Fabric/Windows-toolimage + credentialdoorgifte via het bestaande
+  secret-/Transfer-mechanisme (geen nieuwe infra). (a) pas als er echt een
+  grafische desktop nodig is; dan Guacamole als aparte, apart-beveiligde dienst
+  ontwerpen. Beide expliciet buiten de huidige scope gehouden.

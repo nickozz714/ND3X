@@ -179,6 +179,20 @@ async def publish_playground_repo(playground_id: str, payload: Dict[str, Any], c
     )
 
 
+@router.post("/{playground_id}/az-login")
+async def az_login_playground(playground_id: str, payload: Dict[str, Any], ctx=Depends(require_project), db: Session = Depends(get_db)):
+    """Azure-login in de playground-container: geef de az-sessie van de
+    ND3X-host door (of expliciete tokenbestanden in `files`). Hergebruikt het
+    ND3X az-login-patroon (~/.azure tokenbestanden)."""
+    files = payload.get("files") if isinstance(payload.get("files"), dict) else None
+    return await _service(db).az_login(
+        playground_id,
+        project_id=_project_of(ctx),
+        az_dir=(payload.get("az_dir") or "/root/.azure"),
+        files=files,
+    )
+
+
 @ws_router.websocket("/{playground_id}/terminal")
 async def playground_terminal(websocket: WebSocket, playground_id: str, token: str = Query(default="")):
     """Interactieve terminal (fase 4): een echte pty naar `docker exec -it` in
