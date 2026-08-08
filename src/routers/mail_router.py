@@ -59,6 +59,10 @@ def update_mail_settings(
     ctx=Depends(require_project),
 ):
     repository = MailSettingsRepository(db, org_id=ctx.org_id, project_id=ctx.project_id)
+    _existing = repository.get_by_id(settings_id)
+    if _existing is not None:
+        from services.tenancy_service import assert_asset_manageable
+        assert_asset_manageable(ctx, getattr(_existing, "project_id", None), what="mailinstellingen")
     settings = repository.update(settings_id, data)
 
     if not settings:
@@ -77,6 +81,10 @@ def delete_mail_settings(
     ctx=Depends(require_project),
 ):
     repository = MailSettingsRepository(db, org_id=ctx.org_id, project_id=ctx.project_id)
+    _existing = repository.get_by_id(settings_id)
+    if _existing is not None:
+        from services.tenancy_service import assert_asset_manageable
+        assert_asset_manageable(ctx, getattr(_existing, "project_id", None), what="mailinstellingen")
     deleted = repository.delete(settings_id)
 
     if not deleted:

@@ -49,12 +49,31 @@ def list_profiles(svc: MeetingProfileService = Depends(_svc)):
 
 
 @router.post("", response_model=MeetingProfileRead, status_code=201)
-def create_profile(body: MeetingProfileCreate, svc: MeetingProfileService = Depends(_svc)):
-    return svc.create(body)
+def create_profile(body: MeetingProfileCreate, ctx=Depends(require_project),
+                   svc: MeetingProfileService = Depends(_svc)):
+    # Scope-keuze: "organisation" (admin) = org-breed; anders projecteigen.
+    as_org = (getattr(body, "scope", None) or "project").lower() == "organisation"
+    if as_org and ctx.org_role not in ("owner", "admin"):
+        raise HTTPException(403, "Alleen admins maken organisatie-brede meeting profiles")
+    return svc.create(body, as_org=as_org)
+
+
+def _assert_mp_manageable(db, ctx, profile_id: int) -> None:
+    """Leden beheren alleen projecteigen profielen van hun actieve project;
+    org-brede profielen zijn voor leden read-only."""
+    from models.meeting_profile import MeetingProfile
+    from services.tenancy_service import assert_asset_manageable
+    row = db.get(MeetingProfile, profile_id)
+    if row is None:
+        raise HTTPException(404, "Meeting profile not found")
+    assert_asset_manageable(ctx, getattr(row, "project_id", None), what="meeting profiles")
 
 
 @router.put("/{profile_id}", response_model=MeetingProfileRead)
-def update_profile(profile_id: int, body: MeetingProfileUpdate, svc: MeetingProfileService = Depends(_svc)):
+def update_profile(profile_id: int, body: MeetingProfileUpdate,
+                   ctx=Depends(require_project), db: Session = Depends(get_db),
+                   svc: MeetingProfileService = Depends(_svc)):
+    _assert_mp_manageable(db, ctx, profile_id)
     out = svc.update(profile_id, body)
     if out is None:
         raise HTTPException(404, "Meeting profile not found")
@@ -62,7 +81,9 @@ def update_profile(profile_id: int, body: MeetingProfileUpdate, svc: MeetingProf
 
 
 @router.delete("/{profile_id}")
-def delete_profile(profile_id: int, svc: MeetingProfileService = Depends(_svc)):
+def delete_profile(profile_id: int, ctx=Depends(require_project),
+                   db: Session = Depends(get_db), svc: MeetingProfileService = Depends(_svc)):
+    _assert_mp_manageable(db, ctx, profile_id)
     if not svc.delete(profile_id):
         raise HTTPException(404, "Meeting profile not found")
     return {"deleted": True}

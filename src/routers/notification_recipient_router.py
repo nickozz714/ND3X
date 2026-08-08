@@ -45,6 +45,10 @@ def update_notification_recipient(
     ctx=Depends(require_project),
 ):
     repository = NotificationRecipientRepository(db, org_id=ctx.org_id, project_id=ctx.project_id)
+    _existing = repository.get_by_id(recipient_id)
+    if _existing is not None:
+        from services.tenancy_service import assert_asset_manageable
+        assert_asset_manageable(ctx, getattr(_existing, "project_id", None), what="notificatie-ontvangers")
     recipient = repository.update(recipient_id, data)
 
     if not recipient:
@@ -63,6 +67,10 @@ def delete_notification_recipient(
     ctx=Depends(require_project),
 ):
     repository = NotificationRecipientRepository(db, org_id=ctx.org_id, project_id=ctx.project_id)
+    _existing = repository.get_by_id(recipient_id)
+    if _existing is not None:
+        from services.tenancy_service import assert_asset_manageable
+        assert_asset_manageable(ctx, getattr(_existing, "project_id", None), what="notificatie-ontvangers")
     deleted = repository.delete(recipient_id)
 
     if not deleted:

@@ -17,6 +17,7 @@ class NotificationRecipientUpdate(BaseModel):
 
 class NotificationRecipientResponse(BaseModel):
     id: int
+    project_id: str | None = None  # projecteigen of NULL = org-breed
     name: str | None
     email: EmailStr
     is_active: bool

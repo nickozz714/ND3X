@@ -37,6 +37,7 @@ class MailSettingsUpdate(BaseModel):
 
 class MailSettingsResponse(BaseModel):
     id: int
+    project_id: str | None = None  # projecteigen of NULL = org-breed
     name: str
 
     smtp_host: str

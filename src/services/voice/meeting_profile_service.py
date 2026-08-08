@@ -18,7 +18,8 @@ from services.voice.voice_profiles.db_profile import DbMeetingProfile
 
 def _read(p: MeetingProfile) -> MeetingProfileRead:
     return MeetingProfileRead(
-        id=p.id, name=p.name, description=p.description, instructions=p.instructions,
+        id=p.id, project_id=getattr(p, "project_id", None),
+        name=p.name, description=p.description, instructions=p.instructions,
         language=p.language, output_template=p.output_template,
         action_policy=p.action_policy,
         enabled=bool(p.enabled), is_default=bool(p.is_default),
@@ -51,12 +52,14 @@ class MeetingProfileService:
     def list(self) -> List[MeetingProfileRead]:
         return [_read(p) for p in self._scoped().order_by(MeetingProfile.name).all()]
 
-    def create(self, data: MeetingProfileCreate) -> MeetingProfileRead:
+    def create(self, data: MeetingProfileCreate, *, as_org: bool = False) -> MeetingProfileRead:
         if data.is_default:
             self._clear_default()
-        obj = MeetingProfile(**data.model_dump())
+        obj = MeetingProfile(**data.model_dump(exclude={"scope"}))
         obj.org_id = self.org_id
-        obj.project_id = self.project_id
+        # scope "organisation" (admin) → org-breed (project_id NULL); anders
+        # projecteigen op het actieve project.
+        obj.project_id = None if as_org else self.project_id
         self.db.add(obj); self.db.commit(); self.db.refresh(obj)
         return _read(obj)
 
