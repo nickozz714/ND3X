@@ -423,18 +423,15 @@ class ProviderRegistryService:
             if a is None or a.provider_model_id is None:
                 return None
             pm = a.provider_model
-            # Harde regel: een model dat niet (meer) in de projectselectie zit
-            # mag nooit stilzwijgend als geërfde standaard draaien — het slot
-            # geldt dan als niet ingesteld. (Subset beheert chat-modellen;
-            # infra-slots zoals embeddings/voice blijven org-breed.)
+            # Er is GEEN standaard: routing van chat-slots is puur een
+            # projectinstelling. Binnen een projectrun zonder eigen keuze is
+            # het slot dus niet ingesteld — de org-toewijzing geldt alleen nog
+            # voor infra-slots (embeddings/transcription/tts/…) en voor paden
+            # zonder projectcontext (achtergrondtaken, boot).
             try:
                 from services.providers.routing_context import routing_project_id
-                pid = routing_project_id()
-                if pid and pm is not None and pm.capability == "chat":
-                    from services.tenancy_service import project_enabled_model_ids
-                    enabled = project_enabled_model_ids(self.db, pid)
-                    if enabled is not None and pm.model_id not in enabled:
-                        return None
+                if routing_project_id() and pm is not None and pm.capability == "chat":
+                    return None
             except Exception:  # noqa: BLE001 — routing mag nooit een turn breken
                 pass
         if pm is None or not pm.enabled:

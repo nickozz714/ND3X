@@ -871,6 +871,56 @@ async def ensure_default_assistant(db: Session) -> None:
         log.warningx("Default agent ensure mislukt", error=str(exc))
 
 
+async def migrate_org_routing_to_project_routing(db: Session) -> None:
+    """Eenmalig (vlag routing_project_migration_v1): routing is een PROJECT-
+    instelling zonder standaard — er bestaat geen org-fallback meer voor
+    chat-slots. Zodat bestaande projecten niet stilvallen krijgt elk project
+    de op dat moment geldende org-toewijzing als EIGEN projectkeuze
+    gekopieerd (alleen chat-capability slots, alleen waar het project zelf
+    nog niets heeft, en alleen binnen een eventuele projectmodel-subset).
+    Nieuwe projecten starten bewust leeg: elk project kiest z'n eigen
+    modellen in AI Models → Routing."""
+    from models.application_settings import ApplicationSetting
+    from models.assistant_thread import AssistantProjectModel
+    from models.provider import CapabilityAssignment, ProviderModel
+    from models.tenancy import ProjectModel, ProjectRouting
+
+    FLAG = "routing_project_migration_v1"
+    try:
+        if db.query(ApplicationSetting).filter(ApplicationSetting.key == FLAG).first():
+            return
+        chat_assignments = [
+            (a.slot, int(a.provider_model_id))
+            for a in db.query(CapabilityAssignment).all()
+            if a.provider_model_id is not None
+            and (m := db.get(ProviderModel, a.provider_model_id)) is not None
+            and m.capability == "chat"
+        ]
+        seeded = 0
+        if chat_assignments:
+            projects = db.query(AssistantProjectModel).filter(
+                AssistantProjectModel.is_archived.is_(False)).all()
+            for p in projects:
+                subset = {int(r.provider_model_id) for r in
+                          db.query(ProjectModel).filter(ProjectModel.project_id == p.id).all()}
+                existing = {r.slot for r in
+                            db.query(ProjectRouting).filter(ProjectRouting.project_id == p.id).all()}
+                for slot, model_pk in chat_assignments:
+                    if slot in existing:
+                        continue
+                    if subset and model_pk not in subset:
+                        continue
+                    db.add(ProjectRouting(project_id=p.id, slot=slot, provider_model_id=model_pk))
+                    seeded += 1
+        db.add(ApplicationSetting(key=FLAG, value="done"))
+        db.commit()
+        if seeded:
+            log.infox("Org-routing naar projectrouting gemigreerd", rows=seeded)
+    except Exception as exc:  # noqa: BLE001 — migratie mag de boot niet breken
+        db.rollback()
+        log.warningx("Routing-projectmigratie overgeslagen", error=str(exc)[:300])
+
+
 async def run_bootstrap(db: Session) -> None:
     # Generic add-only schema reconciliation: bring an older database up to the
     # current models (missing columns on existing tables) before anything reads
@@ -897,6 +947,9 @@ async def run_bootstrap(db: Session) -> None:
     await ensure_provider_model_vision_column(db)
     await ensure_provider_model_num_parallel_column(db)
     await ensure_legacy_routing_slots_removed(db)
+    # Routing = projectinstelling zonder standaard: eenmalige kopie van de
+    # org-toewijzingen naar elk bestaand project (vlag-gestuurd).
+    await migrate_org_routing_to_project_routing(db)
     await ensure_meeting_profile_action_policy_column(db)
     await ensure_transfer_schedule_columns(db)
     await ensure_system_cognition_embedding_columns(db)

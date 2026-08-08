@@ -363,18 +363,21 @@ def test_project_routing_override_wins_and_member_can_set(env):
                           json={"slots": {"chat.planner": proj_model.id}}).status_code == 403
     env.login("owner")
 
-    # Mét projectcontext wint de override; ander project erft gewoon.
+    # Mét projectcontext geldt ALLEEN de projectkeuze — er is geen standaard:
+    # een ander project zonder eigen keuze heeft het slot niet ingesteld.
     set_routing_project(p["id"])
     assert reg.resolve_slot("chat.planner").model_id == "qwen3:14b"
     set_routing_project("ander-project")
-    assert reg.resolve_slot("chat.planner").model_id == "gpt-5.5"
+    assert reg.resolve_slot("chat.planner") is None
 
-    # null verwijdert de override → erft weer.
+    # null verwijdert de projectkeuze → het slot staat uit voor dit project.
     env.client.put(f"/orgs/projects/{p['id']}/routing", json={"slots": {"chat.planner": None}})
     set_routing_project(p["id"])
-    assert reg.resolve_slot("chat.planner").model_id == "gpt-5.5"
+    assert reg.resolve_slot("chat.planner") is None
+    # Zonder projectcontext (achtergrond/boot) blijft de org-toewijzing werken.
     set_routing_project(None)
     assert routing_project_id() is None
+    assert reg.resolve_slot("chat.planner").model_id == "gpt-5.5"
 
 
 def test_project_models_subset_drives_routing(env):
@@ -426,10 +429,10 @@ def test_project_models_subset_drives_routing(env):
 
 
 def test_org_default_outside_project_subset_is_not_used(env):
-    """Harde regel: een org-default (CapabilityAssignment) waarvan het model
-    niet in de projectselectie zit, wordt binnen dat project NIET gebruikt —
-    het slot geldt als niet ingesteld (None). Binnen de selectie erft het
-    slot gewoon; zonder selectie ook."""
+    """Er is GEEN standaard: binnen projectcontext telt voor chat-slots alleen
+    de eigen projectkeuze — de org-toewijzing wordt nooit gebruikt, ongeacht
+    de modelselectie. Buiten projectcontext (achtergrond/boot) blijft de
+    org-toewijzing functioneren."""
     from datetime import datetime as _dt
     from models.provider import CapabilityAssignment, Provider, ProviderModel
     from services.providers.registry_service import ProviderRegistryService
@@ -450,20 +453,19 @@ def test_org_default_outside_project_subset_is_not_used(env):
     p = env.client.post("/orgs/projects", json={"name": "HardRule"}).json()
     reg = ProviderRegistryService(env.db)
 
-    # Zonder selectie: het slot erft de org-default.
+    # In projectcontext bestaat er geen standaard: zonder eigen projectkeuze
+    # is het slot niet ingesteld — óók zonder modelselectie.
     set_routing_project(p["id"])
-    assert reg.resolve_slot("chat.hardrule").model_id == "default-model"
-
-    # Selectie zonder het default-model → het slot is NIET ingesteld (None).
+    assert reg.resolve_slot("chat.hardrule") is None
     env.client.put(f"/orgs/projects/{p['id']}/models",
                    json={"provider_model_ids": [m_alt.id]})
     assert reg.resolve_slot("chat.hardrule") is None
 
-    # Default-model in de selectie → erven mag weer.
-    env.client.put(f"/orgs/projects/{p['id']}/models",
-                   json={"provider_model_ids": [m_def.id]})
-    assert reg.resolve_slot("chat.hardrule").model_id == "default-model"
+    # Eigen projectkeuze (binnen de selectie) werkt wél.
+    env.client.put(f"/orgs/projects/{p['id']}/routing",
+                   json={"slots": {"chat.hardrule": m_alt.id}})
+    assert reg.resolve_slot("chat.hardrule").model_id == "alt-model"
 
-    # Buiten projectcontext blijft de org-default gewoon werken.
+    # Buiten projectcontext blijft de org-toewijzing gewoon werken.
     set_routing_project(None)
     assert reg.resolve_slot("chat.hardrule").model_id == "default-model"
