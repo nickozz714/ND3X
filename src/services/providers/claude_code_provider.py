@@ -236,6 +236,11 @@ class ClaudeCodeChatProvider(ChatProvider):
         native_web: bool = False,
         native_files: bool = False,
         native_bash: bool = False,
+        # Beveiligd toolpad (agentic): de CLI mag UITSLUITEND de ND3X-gateway-
+        # tools (mcp__nd3x); z'n eigen Bash/Read/Edit/Write/web zijn HARD uit.
+        # Zo heeft de CLI geen eigen I/O-pad — elke lees/uitvoer loopt via ND3X
+        # en dus door de data-egress-guard.
+        nd3x_only: bool = False,
     ):
         self._default_model = default_model
         # Strip ALL whitespace, not just the ends: a setup-token pasted from a
@@ -253,6 +258,7 @@ class ClaudeCodeChatProvider(ChatProvider):
         self._allowed_tools = allowed_tools or None
         self._extra_args = list(extra_args or [])
         self._native = {"web": bool(native_web), "files": bool(native_files), "bash": bool(native_bash)}
+        self._nd3x_only = bool(nd3x_only)
         log.debugx(
             "ClaudeCodeChatProvider aangemaakt",
             cli_path=self._cli_path, agentic=self._agentic,
@@ -303,7 +309,18 @@ class ClaudeCodeChatProvider(ChatProvider):
             if instructions:
                 cmd += ["--append-system-prompt", instructions]
             cmd += ["--permission-mode", "bypassPermissions"]
-            if self._allowed_tools:
+            if self._nd3x_only:
+                # Beveiligd toolpad: alleen de ND3X-gatewaytools; álle native
+                # tools HARD geweigerd (geen eigen Bash/Read/Edit/web). Geverifieerd:
+                # --disallowedTools weigert deze in headless-modus zonder prompt/
+                # hang, ook onder bypassPermissions. Zo loopt élke I/O via ND3X →
+                # door de data-egress-guard.
+                cmd += ["--allowedTools", "mcp__nd3x"]
+                _native = ",".join(
+                    t for names in NATIVE_TOOL_GROUPS.values() for t in names.split(",")
+                )
+                cmd += ["--disallowedTools", _native]
+            elif self._allowed_tools:
                 cmd += ["--allowedTools", self._allowed_tools]
             if self._max_turns:
                 cmd += ["--max-turns", str(int(self._max_turns))]

@@ -51,15 +51,43 @@ async def _execute_tool(tool_id: int, args: Dict[str, Any]) -> Any:
         return await _TES(call_db).execute_tool(tool_id, args)
 
 
-async def _delegate_execute(url: str, token: str, tool_id: int, args: Dict[str, Any]) -> Any:
-    """POST the tool call to the main server's internal execute endpoint."""
+async def _execute_builtin(tool_name: str, args: Dict[str, Any]) -> Any:
+    """Run a STATIC builtin (system__shell_exec) via the main server so the
+    playground routing + data-egress-guard apply. Delegation is required — a
+    non-delegated gateway has no shared builtin client/guard."""
+    url = os.environ.get("ND3X_INTERNAL_URL")
+    token = os.environ.get("ND3X_INTERNAL_TOKEN")
+    if url and token:
+        return await _delegate_execute(url, token, None, args, tool_name=tool_name)
+    from db.database import SessionLocal
+    from services.assistants.ask_job_callbacks import builtin_mcp_client
+    if builtin_mcp_client is None:
+        raise RuntimeError("builtin client unavailable")
+    with SessionLocal():
+        return await builtin_mcp_client.call(tool_name, args)
+
+
+async def _delegate_execute(url: str, token: str, tool_id: Optional[int], args: Dict[str, Any],
+                            *, tool_name: Optional[str] = None) -> Any:
+    """POST the tool call to the main server's internal execute endpoint.
+    ``tool_name`` addresses a static builtin (e.g. system__shell_exec) instead
+    of a DB tool id. The playground binding (set in the gateway env) rides along
+    so the main server runs it in the container + through the data-guard."""
     import httpx
     endpoint = url.rstrip("/") + "/api/internal/mcp/execute"
+    body: Dict[str, Any] = {"args": args}
+    if tool_name:
+        body["tool_name"] = tool_name
+    else:
+        body["tool_id"] = tool_id
+    _pg = os.environ.get("ND3X_GATEWAY_PLAYGROUND")
+    if _pg:
+        body["playground_id"] = _pg
     async with httpx.AsyncClient(timeout=300.0) as client:
         resp = await client.post(
             endpoint,
             headers={"X-ND3X-Internal-Token": token},
-            json={"tool_id": tool_id, "args": args},
+            json=body,
         )
     resp.raise_for_status()
     data = resp.json()
@@ -219,13 +247,41 @@ def build_server():
         tools = _list_gateway_tools(db, selected)
         for tool in tools:
             mcp.add_tool(tool)
+    # Statische builtin: de container-shell. Alleen exposen wanneer de run aan
+    # een playground gekoppeld is — dan is dit HET pad waarlangs een uitgeklede
+    # CLI (zonder eigen Bash) in de container werkt, mét de data-egress-guard.
+    # Buiten een playground niet nodig (de CLI heeft dan geen container).
+    if os.environ.get("ND3X_GATEWAY_PLAYGROUND"):
+        from fastmcp.tools.tool import FunctionTool
+
+        async def _shell_handler(command: str, timeout: float = 60) -> Any:
+            return await _execute_builtin("system__shell_exec", {"command": command, "timeout": timeout})
+
+        mcp.add_tool(FunctionTool(
+            name="system__shell_exec",
+            description=("Voer een bash-commando uit IN de gekoppelde playground-container "
+                         "(werkmap /workspace). Output gaat door de ND3X data-egress-guard. "
+                         "Dit is het enige uitvoeringspad; er zijn geen eigen shell/file-tools."),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "command": {"type": "string", "description": "Het bash-commando"},
+                    "timeout": {"type": "number", "description": "Timeout in seconden (standaard 60)"},
+                },
+                "required": ["command"],
+            },
+            fn=_shell_handler,
+            meta={"nd3x_builtin": "system__shell_exec"},
+        ))
     log.infox("MCP gateway (stdio) gebouwd", tool_count=len(tools),
-              skill_scoped=selected is not None)
+              skill_scoped=selected is not None,
+              playground_shell=bool(os.environ.get("ND3X_GATEWAY_PLAYGROUND")))
     return mcp
 
 
 def mcp_config_for_cli(*, python: str | None = None, cwd: str | None = None,
-                       selected_skills: List[str] | None = None) -> Dict[str, Any]:
+                       selected_skills: List[str] | None = None,
+                       playground_id: str | None = None) -> Dict[str, Any]:
     """The --mcp-config object the workflow engine writes for the CLI. Starts
     this module as a stdio server under the same interpreter + source root.
 
@@ -245,6 +301,10 @@ def mcp_config_for_cli(*, python: str | None = None, cwd: str | None = None,
     }
     if selected_skills is not None:
         env["ND3X_GATEWAY_SKILLS"] = ",".join(s for s in selected_skills if s)
+    # Playground-binding: exposeert de container-shell in build_server en laat
+    # de tool-execute in de container + door de guard draaien.
+    if playground_id:
+        env["ND3X_GATEWAY_PLAYGROUND"] = str(playground_id)
     # Delegation target: the child LISTS tools from the DB itself, but EXECUTES
     # them by calling back into this (main) process over HTTP, so stdio-backed
     # tools (Fabric/OneLake) and their Azure session run once, here. Without these

@@ -79,6 +79,13 @@ class ClaudeCodeChatAgent(CliAgentRunner):
             max_turns=cfg.get("chat_max_turns") or cfg.get("max_turns") or 250,
             timeout=cfg.get("timeout"),
             extra_args=extra_args,
+            # Beveiligd toolpad: de chat-CLI mag UITSLUITEND de ND3X-gateway-
+            # tools (mcp__nd3x) — z'n eigen Bash/Read/Edit/web zijn HARD uit. Zo
+            # loopt elke lees/uitvoer via ND3X en door de data-egress-guard; de
+            # CLI kan geen klantdata rechtstreeks naar de LLM sturen. Bij een
+            # gekoppelde playground is system__shell_exec (guarded, container)
+            # als gatewaytool beschikbaar zodat de CLI daar toch kan werken.
+            nd3x_only=True,
         )
 
     @staticmethod
@@ -190,7 +197,15 @@ class ClaudeCodeChatAgent(CliAgentRunner):
         # the agent can call any skill's tools DIRECTLY — no pre-selection and no
         # subagent detour to reach a skill that wasn't picked up front. The passed
         # ``skill_names`` no longer gates tools; it's kept for callers/compat.
-        mcp_config_path = self.write_gateway_config("nd3x-mcp-chat-")
+        # Playground-binding van de lopende run doorgeven aan de gateway: dan
+        # exposeert die de container-shell (system__shell_exec, guarded) én laat
+        # tool-executes in de container draaien.
+        try:
+            from services.playground.execution_context import active_playground_id
+            _pg = active_playground_id()
+        except Exception:  # noqa: BLE001
+            _pg = None
+        mcp_config_path = self.write_gateway_config("nd3x-mcp-chat-", playground_id=_pg)
         provider = self._build_provider(cc_model, mcp_config_path)
         instructions = _agent_instruction()
         # Since every skill's tools are now reachable, surface every enabled domain
