@@ -35,7 +35,8 @@ class SkillBase(BaseModel):
 
 
 class SkillCreate(SkillBase):
-    pass
+    # "project" (default) = projecteigen; "organisation" = org-breed (admin).
+    scope: Optional[str] = "project"
 
 
 class SkillUpdate(BaseModel):

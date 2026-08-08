@@ -178,6 +178,13 @@ def create_skill(
     user=Depends(require_user),
     ctx=Depends(require_project),
 ):
+    # Scope-keuze: "project" (default) = projecteigen; "organisation" =
+    # org-breed aanbod (alleen admins).
+    scope = (getattr(data, "scope", None) or "project").lower()
+    if scope == "organisation":
+        if ctx.org_role not in ("owner", "admin"):
+            raise HTTPException(status_code=403, detail="Alleen admins maken organisatie-brede skills")
+        return SkillService(db).create(data, user=user, project_id=None)
     return SkillService(db).create(data, user=user, project_id=ctx.project_id)
 
 

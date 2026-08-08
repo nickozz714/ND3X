@@ -78,6 +78,7 @@ class SkillRepository:
 
     def create(self, data, project_id: str | None = None):
         payload = data.model_dump(exclude_unset=True) if hasattr(data, "model_dump") else dict(data)
+        payload.pop("scope", None)  # scope stuurt alleen de project-stempeling (router)
         if "routing_tags" in payload:
             payload["routing_tags"] = self._normalize_tags(payload["routing_tags"])
         item = Skill(**payload)

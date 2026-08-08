@@ -116,7 +116,8 @@ class MCPServerBase(BaseModel):
 
 
 class MCPServerCreate(MCPServerBase):
-    pass
+    # "project" (default) = projecteigen; "organisation" = org-breed (admin).
+    scope: Optional[str] = "project" 
 
 
 class MCPServerUpdate(BaseModel):

@@ -65,8 +65,15 @@ async def create(
     service: MCPServerService = Depends(get_server_service),
     ctx=Depends(require_project),
 ):
-    # Created inside a project → project-owned (invisible outside it).
-    server = service.create(data, project_id=ctx.project_id)
+    # Scope-keuze: "project" (default) = projecteigen (alleen zichtbaar in het
+    # actieve project); "organisation" = org-breed aanbod (alleen admins).
+    scope = (getattr(data, "scope", None) or "project").lower()
+    if scope == "organisation":
+        if ctx.org_role not in ("owner", "admin"):
+            raise HTTPException(status_code=403, detail="Alleen admins maken organisatie-brede MCP-servers")
+        server = service.create(data, project_id=None)
+    else:
+        server = service.create(data, project_id=ctx.project_id)
 
     if server.server_type == "stdio" and server.stdio_command and server.is_enabled:
         await stdio_process_manager.start_server(

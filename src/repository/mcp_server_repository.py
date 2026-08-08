@@ -55,7 +55,7 @@ class MCPServerRepository:
 
     def create(self, data, project_id: str | None = None):
         logger.info("Creating new mcp server")
-        db_obj = MCPServer(**data.model_dump(exclude_unset=True))
+        db_obj = MCPServer(**data.model_dump(exclude_unset=True, exclude={"scope"}))
         if project_id and db_obj.project_id is None:
             db_obj.project_id = project_id  # project-owned (phase 6)
         db_obj.created_at = datetime.utcnow()
