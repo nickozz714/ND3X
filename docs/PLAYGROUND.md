@@ -108,3 +108,27 @@ enforcement-mechanisme (fase 4/6/7 + Teams v1).
   op het project), de ask-runner zet de uitvoeringscontext (contextvar), en
   system__shell_exec routeert dan naar de container (host-scripts shell__* zijn
   in een gebonden gesprek bewust onbereikbaar).
+
+## Fase 4 (2026-08-08): publisher-sidecar, interactieve terminal, hardening
+
+- **Publisher-sidecar** — `POST /playgrounds/{id}/publish` {repo, branch?,
+  message?, token? | token_secret?}: commit (optioneel) + push draait in een
+  KORTLEVENDE helper-container (`run_ephemeral`, mét netwerk) op hetzelfde
+  volume. Auth gaat als git `http.extraHeader` uit een env-var; het token
+  (direct meegegeven of server-side geresolved uit de KeyVault via
+  `token_secret`) komt nooit in de agent-container, nooit in argv en wordt
+  nergens opgeslagen.
+- **Interactieve terminal** — `WS /playgrounds/{id}/terminal?token=<jwt>`:
+  een echte pty (stdlib `pty` + `docker exec -it`) gepompt over de WebSocket;
+  tekstframes zijn toetsaanslagen, `{"resize":[cols,rows]}` zet de pty-grootte.
+  FE: xterm.js (+fit-addon) in het playground-detail. Auth via query-token
+  (browser-WS kan geen Authorization-header zetten), gevalideerd met dezelfde
+  JWT-decoder; org-check tegen de playground.
+- **Hardening-notitie (non-root)**: de agent-container draait nu als de
+  default-user van de image (meestal root binnen de container-namespace) met
+  `--security-opt no-new-privileges`, cpu/mem/pids-caps en zonder host-mounts.
+  Een verdere stap is `--user 1000:1000` + een tmpfs-home; dat breekt echter
+  `apt/pip install` in de python/node/java-presets (root nodig voor
+  systeempakketten). Besluit: no-new-privileges + caps + geïsoleerd volume is
+  de v1-hardening; non-root wordt heroverwogen zodra er per-preset non-root
+  images zijn (bv. met pre-installed toolchains).

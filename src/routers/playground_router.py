@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
 from sqlalchemy.orm import Session
 
 from authentication.dependencies import require_project, require_user
@@ -18,6 +18,12 @@ router = APIRouter(
     tags=["playgrounds"],
     dependencies=[Depends(require_user)],
 )
+
+# Aparte router voor de interactieve terminal: WebSockets kunnen geen
+# Authorization-header zetten vanuit de browser, dus auth loopt via een
+# token-queryparam die het endpoint zelf valideert (require_user verwacht een
+# HTTP Request en kan hier niet als router-dependency draaien).
+ws_router = APIRouter(prefix="/playgrounds", tags=["playgrounds"])
 
 
 def _service(db: Session) -> PlaygroundService:
@@ -127,3 +133,120 @@ async def write_playground_file(playground_id: str, payload: Dict[str, Any], ctx
         playground_id, path, str(payload.get("content") or ""),
         project_id=_project_of(ctx),
     )
+
+
+@router.post("/{playground_id}/publish")
+async def publish_playground_repo(playground_id: str, payload: Dict[str, Any], ctx=Depends(require_project), db: Session = Depends(get_db)):
+    """Publisher-sidecar (fase 4): commit + push van een repo in de playground
+    via een kortlevende helper. Token direct meegeven of via een KeyVault-
+    secretnaam (token_secret) — het wordt nooit opgeslagen en komt nooit in de
+    agent-container."""
+    return await _service(db).publish(
+        playground_id,
+        project_id=_project_of(ctx),
+        repo_name=str(payload.get("repo") or payload.get("repo_name") or ""),
+        branch=payload.get("branch"),
+        message=payload.get("message"),
+        token=(payload.get("token") or "").strip() or None,
+        token_secret=(payload.get("token_secret") or "").strip() or None,
+        remote_url=(payload.get("remote_url") or "").strip() or None,
+    )
+
+
+@ws_router.websocket("/{playground_id}/terminal")
+async def playground_terminal(websocket: WebSocket, playground_id: str, token: str = Query(default="")):
+    """Interactieve terminal (fase 4): een echte pty naar `docker exec -it` in
+    de playground-container, gepompt over de WebSocket. Tekstframes = toets-
+    aanslagen; een JSON-frame {"resize":[cols,rows]} past de pty-grootte aan.
+    Auth: JWT via ?token= (gevalideerd met dezelfde decoder als require_user);
+    de gebruiker moet in de org van de playground zitten."""
+    import asyncio
+    import fcntl
+    import json
+    import os
+    import pty
+    import struct
+    import subprocess
+    import termios
+
+    await websocket.accept()
+
+    from services.auth_service import decode_access_token
+    try:
+        claims = decode_access_token(token)
+    except Exception:  # noqa: BLE001
+        await websocket.send_text("\r\n[Authenticatie mislukt]\r\n")
+        await websocket.close(code=4401)
+        return
+
+    from db.database import SessionLocal
+    from models.playground import Playground
+    db = SessionLocal()
+    try:
+        p = db.get(Playground, playground_id)
+        org_claim = claims.get("org")
+        if p is None or (p.org_id is not None and org_claim is not None and int(org_claim) != int(p.org_id)):
+            await websocket.send_text("\r\n[Playground niet gevonden]\r\n")
+            await websocket.close(code=4404)
+            return
+        if p.status != "running" or not p.container_id:
+            await websocket.send_text("\r\n[Playground draait niet — start hem eerst]\r\n")
+            await websocket.close(code=4409)
+            return
+        cid = p.container_id
+    finally:
+        db.close()
+
+    master, slave = pty.openpty()
+    proc = subprocess.Popen(
+        ["docker", "exec", "-it", "-w", "/workspace", cid,
+         "sh", "-lc", "exec ${SHELL:-sh}"],
+        stdin=slave, stdout=slave, stderr=slave,
+        close_fds=True, start_new_session=True,
+    )
+    os.close(slave)
+    loop = asyncio.get_running_loop()
+
+    async def _pump_output() -> None:
+        try:
+            while True:
+                data = await loop.run_in_executor(None, os.read, master, 4096)
+                if not data:
+                    break
+                await websocket.send_text(data.decode("utf-8", "replace"))
+        except OSError:
+            pass  # pty dicht: shell/container is gestopt
+        except Exception:  # noqa: BLE001 — WS al dicht
+            pass
+        try:
+            await websocket.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+    reader = asyncio.create_task(_pump_output())
+    try:
+        while True:
+            msg = await websocket.receive_text()
+            if msg.startswith('{"resize"'):
+                try:
+                    cols, rows = (json.loads(msg).get("resize") or [80, 24])[:2]
+                    fcntl.ioctl(master, termios.TIOCSWINSZ,
+                                struct.pack("HHHH", int(rows), int(cols), 0, 0))
+                    continue
+                except Exception:  # noqa: BLE001 — dan maar als input
+                    pass
+            os.write(master, msg.encode("utf-8", "replace"))
+    except WebSocketDisconnect:
+        pass
+    except OSError:
+        pass
+    finally:
+        reader.cancel()
+        try:
+            proc.terminate()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            os.close(master)
+        except OSError:
+            pass

@@ -343,6 +343,67 @@ class PlaygroundService:
         self._touch(p)
         return {"ok": True, "path": target, "bytes": len((content or "").encode('utf-8'))}
 
+    async def publish(
+        self, playground_id: str, *,
+        project_id: Optional[str] = None,
+        repo_name: str,
+        branch: Optional[str] = None,
+        message: Optional[str] = None,
+        token: Optional[str] = None,
+        token_secret: Optional[str] = None,
+        remote_url: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Publisher-sidecar (fase 4): commit + push van een repo in /workspace
+        via een KORTLEVENDE helper-container mét netwerk. Het token (direct, of
+        uit de KeyVault via `token_secret`) gaat als git http.extraHeader uit
+        een env-var — het komt nooit in de agent-container, nooit in argv en
+        wordt nooit opgeslagen."""
+        import base64 as _b64
+        import re as _re
+        p = self.get(playground_id, project_id=project_id)
+        name = (repo_name or "").strip().strip("/")
+        if not name or not _re.fullmatch(r"[A-Za-z0-9._-]+", name):
+            raise HTTPException(status_code=400, detail="Ongeldige repo-naam")
+        if not token and token_secret:
+            try:
+                from services.providers.routing_context import routing_project_id
+                from services.secret_service import SecretService
+                token = SecretService(
+                    self.db, project_id=project_id or routing_project_id()
+                ).get_value(token_secret.strip())
+            except Exception:  # noqa: BLE001
+                token = None
+            if not token:
+                raise HTTPException(status_code=404, detail=f"Secret '{token_secret}' niet gevonden of leeg")
+        env: Dict[str, str] = {"DEST": name}
+        if branch and branch.strip():
+            if not _re.fullmatch(r"[A-Za-z0-9._/-]+", branch.strip()):
+                raise HTTPException(status_code=400, detail="Ongeldige branchnaam")
+            env["BRANCH"] = branch.strip()
+        if message and message.strip():
+            env["COMMIT_MSG"] = message.strip()[:500]
+        if remote_url and remote_url.strip():
+            env["PUSH_URL"] = remote_url.strip()
+        if token:
+            env["GIT_AUTH"] = _b64.b64encode(f"x-access-token:{token}".encode()).decode()
+        script = (
+            'set -e; cd "/workspace/$DEST"; '
+            'git config user.email "playground@nd3x.local"; '
+            'git config user.name "ND3X Playground"; '
+            'if [ -n "$COMMIT_MSG" ]; then git add -A; '
+            '  git diff --cached --quiet || git commit -m "$COMMIT_MSG"; fi; '
+            'git ${GIT_AUTH:+-c "http.extraHeader=AUTHORIZATION: basic $GIT_AUTH"} '
+            'push "${PUSH_URL:-origin}" "HEAD:${BRANCH:-$(git rev-parse --abbrev-ref HEAD)}"'
+        )
+        try:
+            out = await self.runtime.run_ephemeral(
+                image=p.image, volume=p.volume_name,
+                cmd=["sh", "-c", script], env=env, timeout=300)
+        except Exception as exc:  # noqa: BLE001 — pushfout netjes terugmelden
+            raise HTTPException(status_code=502, detail=f"Push mislukt: {str(exc)[:500]}")
+        self._touch(p)
+        return {"ok": True, "repo": name, "branch": env.get("BRANCH"), "output": (out or "")[:2000]}
+
     # ── serialisatie ──────────────────────────────────────────────────────────
 
     async def detail(self, playground_id: str, *, project_id: Optional[str] = None) -> Dict[str, Any]:
