@@ -26,6 +26,12 @@ class FakeRuntime:
     def is_available(self):
         return True
 
+    async def pull(self, image, **kw):
+        self.calls.append(("pull", image))
+
+    async def local_images(self):
+        return ["python:3-bookworm", "alpine:latest"]
+
     async def daemon_up(self):
         return self.up
 
@@ -104,12 +110,12 @@ def test_create_provisions_volume_clone_and_container(db):
     ))
     assert out["status"] == "running" and out["ttl_hours"] == 48
     kinds = [c[0] for c in rt.calls]
-    assert kinds == ["volume", "ephemeral", "run"]      # clone vóór de container
+    assert kinds == ["pull", "volume", "ephemeral", "run"]  # pull → clone → container
     # De clone loopt via de helper (mét netwerk) — de agent-container zelf
     # draait zonder netwerk (allow_network=False).
-    assert rt.calls[2][1]["allow_network"] is False
-    assert rt.calls[1][1]["cmd"][0] == "sh" and "git" in rt.calls[1][1]["cmd"][2]
-    assert rt.calls[1][1]["env"]["REPO_URL"] == "https://github.com/x/nd3x.git"
+    assert rt.calls[3][1]["allow_network"] is False
+    assert rt.calls[2][1]["cmd"][0] == "sh" and "git" in rt.calls[2][1]["cmd"][2]
+    assert rt.calls[2][1]["env"]["REPO_URL"] == "https://github.com/x/nd3x.git"
     # Lijst is project-gescoped.
     assert len(svc.list_for_project("p1")) == 1
     assert svc.list_for_project("ander") == []
@@ -291,3 +297,20 @@ def test_data_guard_blocks_bulk_and_pii():
     assert ok.get("guarded") is None and ok["output"] == "tests: 12 passed"
     off = guard_playground_output({"exit_code": 0, "output": bulk, "truncated": False}, enabled=False)
     assert off["output"] == bulk
+
+
+def test_environment_preset_resolves_rolling_image_and_pulls(db):
+    """Omgeving-keuze (node/java/fabric/…) wint boven een expliciete image en
+    gebruikt rolling tags; pull-on-create ververst naar de nieuwste versie."""
+    _project(db)
+    rt = FakeRuntime()
+    out = asyncio.run(_svc(db, rt).create(
+        project_id="p1", name="NodeBox", org_id=1, created_by=1,
+        image="wordt-genegeerd:1.0", environment="node",
+    ))
+    assert out["image"] == "node:lts-bookworm"
+    assert ("pull", "node:lts-bookworm") in rt.calls
+
+    with pytest.raises(HTTPException):
+        asyncio.run(_svc(db, FakeRuntime()).create(
+            project_id="p1", name="X", org_id=1, created_by=1, environment="cobol"))

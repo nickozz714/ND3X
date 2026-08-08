@@ -722,6 +722,17 @@ class AskJobService:
             try:
                 _row = _db.get(_Thread, thread_id)
                 _pg_id = getattr(_row, "playground_id", None) if _row else None
+                if not _pg_id and payload.get("playground_id"):
+                    # GUI-picker op een nog niet opgeslagen thread: de binding
+                    # reist mee in de payload; valideer en persisteer 'm zodra
+                    # de thread bestaat zodat volgende beurten 'm zelf dragen.
+                    from models.playground import Playground as _PG
+                    _cand = _db.get(_PG, str(payload["playground_id"]))
+                    if _cand is not None:
+                        _pg_id = _cand.id
+                        if _row is not None:
+                            _row.playground_id = _cand.id
+                            _db.commit()
             finally:
                 _db.close()
             if _pg_id:

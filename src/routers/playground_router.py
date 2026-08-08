@@ -36,6 +36,19 @@ def list_playgrounds(ctx=Depends(require_project), db: Session = Depends(get_db)
     return _service(db).list_for_project(_project_of(ctx))
 
 
+@router.get("/images")
+async def list_images(ctx=Depends(require_project), db: Session = Depends(get_db)):
+    """Beschikbare omgevingen voor de aanmaak-dialoog: presets met rolling tags
+    (altijd de nieuwste versie bij aanmaken) + lokaal aanwezige images."""
+    from services.playground.playground_service import IMAGE_PRESETS, default_image
+    svc = _service(db)
+    try:
+        local = await svc.runtime.local_images()
+    except Exception:  # noqa: BLE001
+        local = []
+    return {"presets": IMAGE_PRESETS, "local_images": local, "default_image": default_image()}
+
+
 @router.post("")
 async def create_playground(payload: Dict[str, Any], ctx=Depends(require_project), db: Session = Depends(get_db)):
     return await _service(db).create(
@@ -51,6 +64,7 @@ async def create_playground(payload: Dict[str, Any], ctx=Depends(require_project
         ttl_hours=int(payload.get("ttl_hours") or 24),
         ports=payload.get("ports"),
         data_guard=bool(payload.get("data_guard", True)),
+        environment=(payload.get("environment") or "").strip() or None,
     )
 
 

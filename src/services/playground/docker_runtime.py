@@ -64,6 +64,20 @@ class DockerRuntime:
         except Exception:  # noqa: BLE001
             return False
 
+    async def pull(self, image: str, *, timeout: float = 600.0) -> None:
+        """Pull (best-effort door de caller af te vangen). Rolling tags zoals
+        python:3-bookworm of node:lts verversen zo naar de nieuwste versie."""
+        await self._cli_ok("pull", image, timeout=timeout)
+
+    async def local_images(self) -> List[str]:
+        """Lokaal aanwezige image-tags (zonder <none>)."""
+        code, out, _ = await self._run_cli(
+            "image", "ls", "--format", "{{.Repository}}:{{.Tag}}", timeout=20)
+        if code != 0:
+            return []
+        return sorted({l.strip() for l in out.splitlines()
+                       if l.strip() and "<none>" not in l})
+
     async def create_volume(self, name: str) -> None:
         await self._cli_ok("volume", "create", "--label", _LABEL, name)
 

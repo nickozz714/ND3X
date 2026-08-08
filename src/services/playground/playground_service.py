@@ -30,7 +30,26 @@ def _now_iso() -> str:
 
 
 def default_image() -> str:
-    return str(getattr(settings, "PLAYGROUND_DEFAULT_IMAGE", "") or "python:3.12-bookworm")
+    return str(getattr(settings, "PLAYGROUND_DEFAULT_IMAGE", "") or "python:3-bookworm")
+
+
+# Omgevings-presets met ROLLING tags: geen versienummers, dus een pull bij
+# aanmaken levert altijd de nieuwste release van het ecosysteem. "Aangepast"
+# blijft mogelijk via een vrij image-veld; lokale images worden apart getoond.
+IMAGE_PRESETS: List[Dict[str, str]] = [
+    {"key": "python", "label": "Python (nieuwste 3.x)", "image": "python:3-bookworm",
+     "description": "Python + pip + git — algemeen ontwikkelwerk, data en scripts."},
+    {"key": "node", "label": "Node.js (LTS)", "image": "node:lts-bookworm",
+     "description": "Node + npm + git — front-end en JavaScript/TypeScript-projecten."},
+    {"key": "java", "label": "Java (Temurin, nieuwste)", "image": "eclipse-temurin:latest",
+     "description": "OpenJDK (Eclipse Temurin) — Java/JVM-projecten."},
+    {"key": "fabric", "label": "Fabric / Azure (Python)", "image": "python:3-bookworm",
+     "description": "Python-basis voor Fabric/OneLake-werk: laat de agent azure-identity, "
+                    "azure-storage-file-datalake e.d. installeren; API's/MCP-servers draaien "
+                    "geïsoleerd via de poort-instellingen."},
+    {"key": "debian", "label": "Kaal Debian (stable)", "image": "debian:stable-slim",
+     "description": "Minimale basis zonder toolchain."},
+]
 
 
 class PlaygroundService:
@@ -118,12 +137,21 @@ class PlaygroundService:
         ttl_hours: int = 24,
         ports: Optional[List[int]] = None,
         data_guard: bool = True,
+        environment: Optional[str] = None,
     ) -> Dict[str, Any]:
         name = (name or "").strip()
         if not name:
             raise HTTPException(status_code=400, detail="Naam is verplicht")
         if not self.runtime.is_available() or not await self.runtime.daemon_up():
             raise HTTPException(status_code=503, detail="Docker is niet beschikbaar op de server")
+        # Omgevings-preset (python/node/java/fabric/…) wint boven een expliciete
+        # image; beide leeg → default. Presets gebruiken rolling tags, dus de
+        # pull hieronder levert altijd de nieuwste versie van het ecosysteem.
+        if environment:
+            preset = next((p for p in IMAGE_PRESETS if p["key"] == environment), None)
+            if not preset:
+                raise HTTPException(status_code=400, detail=f"Onbekende omgeving '{environment}'")
+            image = preset["image"]
         specs = self._resolve_repo_specs(repos, project_id=project_id)
 
         pid = str(uuid4())
@@ -147,6 +175,11 @@ class PlaygroundService:
         self.db.commit()
 
         try:
+            if bool(getattr(settings, "PLAYGROUND_PULL_ON_CREATE", True)):
+                try:
+                    await self.runtime.pull(p.image)
+                except Exception as exc:  # noqa: BLE001 — offline? lokale image volstaat
+                    log.warningx("Image-pull overgeslagen", image=p.image, error=str(exc)[:200])
             await self.runtime.create_volume(p.volume_name)
             for spec in specs:
                 await self._clone_into_volume(p, spec)
