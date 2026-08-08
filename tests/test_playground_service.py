@@ -252,7 +252,8 @@ def test_repo_resolution_registry_and_url_with_auth(db, monkeypatch):
 
 def test_thread_binding_validation(db, monkeypatch):
     """Een thread kan alleen aan een playground van zijn EIGEN project gebonden
-    worden; ontbinden kan altijd."""
+    worden; de koppeling is daarna PERMANENT (max 1 per thread, niet te
+    wijzigen of te ontkoppelen)."""
     import repository.assistant_thread_repository as thread_repo_mod
     import db.database as db_mod
     from sqlalchemy.orm import sessionmaker
@@ -276,8 +277,13 @@ def test_thread_binding_validation(db, monkeypatch):
     assert item["playground_id"] == pg["id"]
     with pytest.raises(HTTPException):  # ander project → geweigerd
         asyncio.run(svc.update_thread("t2", {"playground_id": pg["id"]}))
-    item = asyncio.run(svc.update_thread("t1", {"playground_id": None}))  # ontbinden
-    assert item["playground_id"] is None
+    # Permanent: een ontkoppelpoging (None) laat de binding staan.
+    item = asyncio.run(svc.update_thread("t1", {"playground_id": None}))
+    assert item["playground_id"] == pg["id"]
+    # Permanent: wisselen naar een andere playground wordt geweigerd (409).
+    pg2 = asyncio.run(_svc(db).create(project_id="p1", name="S2", org_id=1, created_by=1))
+    with pytest.raises(HTTPException):
+        asyncio.run(svc.update_thread("t1", {"playground_id": pg2["id"]}))
 
 
 def test_data_guard_blocks_bulk_and_pii():
