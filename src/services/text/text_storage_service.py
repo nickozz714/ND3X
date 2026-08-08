@@ -71,15 +71,21 @@ class TextStorageService:
         path.write_text(item.content, encoding="utf-8")
         return path
 
-    def list_files(self, db: Session) -> List[Dict]:
+    def list_files(self, db: Session, project_id: str | None = None) -> List[Dict]:
+        # Projectfilter (fase 6/7, default-open): een doc met project_id hoort
+        # bij dat project; NULL-project (en bestanden zonder doc-rij) blijven
+        # overal zichtbaar als org-brede documenten.
         root = self.files_root.resolve()
         results = []
         try:
+            repo = TextRepository(db)
             for f in root.rglob("*"):
                 if not f.is_file():
                     continue
-                repo = TextRepository(db)
                 row = repo.get_doc_by_file_path(str(f))
+                if (project_id and row and row.get("project_id")
+                        and row["project_id"] != project_id):
+                    continue
                 results.append({
                     "name": f.name,
                     "path": str(f.relative_to(root)),

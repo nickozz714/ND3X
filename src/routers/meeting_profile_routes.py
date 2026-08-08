@@ -3,7 +3,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
-from authentication.dependencies import require_user
+from authentication.dependencies import require_project, require_user
 from db.database import get_db
 from schemas.meeting_profile import (
     MeetingProfileCreate, MeetingProfileUpdate, MeetingProfileRead, AvailableProfile,
@@ -15,8 +15,9 @@ from services.voice.meeting_profile_templates import MEETING_PROFILE_TEMPLATES
 router = APIRouter(prefix="/meeting-profiles", tags=["meeting-profiles"], dependencies=[Depends(require_user)])
 
 
-def _svc(db: Session = Depends(get_db)) -> MeetingProfileService:
-    return MeetingProfileService(db)
+def _svc(ctx=Depends(require_project), db: Session = Depends(get_db)) -> MeetingProfileService:
+    # Fase 6/7: profielen zijn org+project-gescoped; NULL-project = org-breed.
+    return MeetingProfileService(db, org_id=ctx.org_id, project_id=ctx.project_id)
 
 
 @router.get("/available", response_model=list[AvailableProfile])

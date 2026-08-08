@@ -74,7 +74,17 @@ class TextIndexingService:
             },
         }
 
-    def ingest_text(self, item: Union[IncomingText, IncomingCode]) -> dict:
+    def ingest_text(self, item: Union[IncomingText, IncomingCode],
+                    org_id: int | None = None, project_id: str | None = None) -> dict:
+        # Projectstempel (fase 6/7): expliciet meegegeven wint; anders het actieve
+        # project van de lopende run (routing-contextvar — ook LLM-tool-ingests
+        # landen zo in het juiste project). NULL = org-breed zichtbaar.
+        if project_id is None:
+            try:
+                from services.providers.routing_context import routing_project_id
+                project_id = routing_project_id()
+            except Exception:  # noqa: BLE001
+                project_id = None
         if isinstance(item, IncomingText):
             path = self.storage.save_markdown(item)
         else:
@@ -89,7 +99,8 @@ class TextIndexingService:
             text_repo = TextRepository(db)
             embseq = EmbeddingSeqRepository(db)
 
-            doc_obj = text_repo.insert_doc(source=item.source, file_path=str(path.resolve()))
+            doc_obj = text_repo.insert_doc(source=item.source, file_path=str(path.resolve()),
+                                           org_id=org_id, project_id=project_id)
             doc_id = int(doc_obj.id)
 
             embedding_ids = embseq.allocate(len(chunks))

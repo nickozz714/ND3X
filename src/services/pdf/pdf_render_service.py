@@ -21,6 +21,7 @@ class RenderRequest:
     logo_filename: Optional[str] = None
     pdf_engine: str = "xelatex"
     timeout_sec: int = 180
+    project_id: Optional[str] = None  # projecttemplate wint bij naamconflict
 
 @dataclass
 class RenderResult:
@@ -101,7 +102,8 @@ class PdfRenderService:
     def list_templates(self) -> List[str]:
         if not self.templates_root.exists():
             return []
-        return sorted([p.name for p in self.templates_root.iterdir() if p.is_dir()])
+        return sorted([p.name for p in self.templates_root.iterdir()
+                       if p.is_dir() and p.name != "_projects"])
 
     def get_template_files(self, template: str) -> Dict[str, Any]:
         tdir = self._resolve_template_dir(template)
@@ -116,7 +118,7 @@ class PdfRenderService:
 
     def render(self, req: RenderRequest) -> RenderResult:
         self._check_dependencies(req.pdf_engine)
-        tdir = self._resolve_template_dir(req.template)
+        tdir = self._resolve_template_dir(req.template, req.project_id)
         template_tex_path = tdir / "template.tex"
         if not template_tex_path.exists():
             raise FileNotFoundError(f"Template missing: {template_tex_path}")
@@ -189,8 +191,14 @@ class PdfRenderService:
                             meta={"template": req.template, "pdf_engine": req.pdf_engine,
                                   "pages": pages, "title": title, "filename": pdf_filename})
 
-    def _resolve_template_dir(self, template: str) -> Path:
+    def _resolve_template_dir(self, template: str, project_id: Optional[str] = None) -> Path:
         name = template.strip().lower()
+        # Projecttemplate wint bij naamconflict; org-templates blijven overal
+        # bruikbaar (default-open erfsemantiek).
+        if project_id:
+            pdir = self.templates_root / "_projects" / project_id / name
+            if pdir.exists() and pdir.is_dir():
+                return pdir
         tdir = self.templates_root / name
         if not tdir.exists() or not tdir.is_dir():
             raise FileNotFoundError(f"Unknown template '{template}'. Available: [{', '.join(self.list_templates())}]")

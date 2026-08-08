@@ -8,28 +8,47 @@ from utils.crypto import encrypt_value
 
 
 class MailSettingsRepository:
-    def __init__(self, db: Session):
+    """Org+project-gescoped (fase 6/7): een rij met project_id hoort bij dat
+    project; project_id NULL = org-breed (default-open erfsemantiek). Zonder
+    scope-argumenten gedraagt de repository zich als voorheen (ongescoped —
+    interne callers zoals de mailer)."""
+
+    def __init__(self, db: Session, org_id: int | None = None, project_id: str | None = None):
         self.db = db
+        self.org_id = org_id
+        self.project_id = project_id
+
+    def _scoped(self):
+        q = self.db.query(MailSettings)
+        if self.org_id is not None:
+            q = q.filter((MailSettings.org_id == self.org_id) | (MailSettings.org_id.is_(None)))
+        if self.project_id:
+            q = q.filter((MailSettings.project_id == self.project_id) | (MailSettings.project_id.is_(None)))
+        return q
 
     def get_by_id(self, settings_id: int) -> MailSettings | None:
         return (
-            self.db.query(MailSettings)
+            self._scoped()
             .filter(MailSettings.id == settings_id)
             .first()
         )
 
     def get_active(self) -> MailSettings | None:
-        return (
-            self.db.query(MailSettings)
-            .filter(MailSettings.is_active.is_(True))
-            .first()
-        )
+        # Projectspecifieke actieve instelling wint boven de org-brede.
+        q = self._scoped().filter(MailSettings.is_active.is_(True))
+        if self.project_id:
+            own = q.filter(MailSettings.project_id == self.project_id).first()
+            if own:
+                return own
+        return q.first()
 
     def get_all(self) -> list[MailSettings]:
-        return self.db.query(MailSettings).all()
+        return self._scoped().all()
 
     def create(self, data: MailSettingsCreate) -> MailSettings:
         mail_settings = MailSettings(
+            org_id=self.org_id,
+            project_id=self.project_id,
             name=data.name,
             smtp_host=data.smtp_host,
             smtp_port=data.smtp_port,
