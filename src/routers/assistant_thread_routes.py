@@ -4,7 +4,7 @@ from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, Query
 
-from authentication.dependencies import require_project, require_user
+from authentication.dependencies import require_org, require_project, require_user
 from services.assistant_project_service import AssistantProjectService
 from services.assistant_thread_service import AssistantThreadService
 from services.thread_category_service import ThreadCategoryService
@@ -28,12 +28,20 @@ async def list_projects(
     include_archived: bool = False,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
+    ctx=Depends(require_org),
 ):
+    # Gescoped op de kijker: alleen de EIGEN "Persoonlijk" (nooit die van
+    # anderen), org-projecten van de eigen organisatie, en restricted projecten
+    # alleen voor effectieve leden (org owners/admins zien alles behalve
+    # andermans personal).
     return await AssistantProjectService().list(
         q=q,
         include_archived=include_archived,
         limit=limit,
         offset=offset,
+        for_user_id=ctx.user_id,
+        org_id=ctx.org_id,
+        is_org_admin=ctx.org_role in ("owner", "admin"),
     )
 
 

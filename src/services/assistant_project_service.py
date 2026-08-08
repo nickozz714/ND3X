@@ -40,12 +40,18 @@ class AssistantProjectService:
         include_archived: bool = False,
         limit: int = 50,
         offset: int = 0,
+        for_user_id: Optional[int] = None,
+        org_id: Optional[int] = None,
+        is_org_admin: bool = False,
     ) -> Dict[str, Any]:
         return await self.repository.list(
             q=q,
             include_archived=include_archived,
             limit=limit,
             offset=offset,
+            for_user_id=for_user_id,
+            org_id=org_id,
+            is_org_admin=is_org_admin,
         )
 
     async def delete(self, project_id: str, *, delete_threads: bool = True, delete_memories: bool = False) -> Dict[str, Any]:

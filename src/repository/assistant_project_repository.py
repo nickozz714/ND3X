@@ -69,6 +69,9 @@ class AssistantProjectRepository:
         include_archived: bool = False,
         limit: int = 50,
         offset: int = 0,
+        for_user_id: Optional[int] = None,
+        org_id: Optional[int] = None,
+        is_org_admin: bool = False,
     ) -> Dict[str, Any]:
         def _run():
             db = SessionLocal()
@@ -80,6 +83,37 @@ class AssistantProjectRepository:
 
                 if not include_archived:
                     filters.append(AssistantProjectModel.is_archived.is_(False))
+
+                if org_id is not None:
+                    # Legacy rows without org blijven zichtbaar (migratie-veilig).
+                    filters.append(or_(
+                        AssistantProjectModel.org_id.is_(None),
+                        AssistantProjectModel.org_id == org_id,
+                    ))
+
+                if for_user_id is not None:
+                    from models.tenancy import ProjectMember, ProjectTeam, TeamMembership
+                    member_of = select(ProjectMember.project_id).where(
+                        ProjectMember.user_id == for_user_id)
+                    via_team = (
+                        select(ProjectTeam.project_id)
+                        .join(TeamMembership, TeamMembership.team_id == ProjectTeam.team_id)
+                        .where(TeamMembership.user_id == for_user_id)
+                    )
+                    # Andermans "Persoonlijk" is nooit zichtbaar — ook niet voor admins.
+                    filters.append(or_(
+                        AssistantProjectModel.domain.is_(None),
+                        AssistantProjectModel.domain != "personal",
+                        AssistantProjectModel.id.in_(member_of),
+                    ))
+                    if not is_org_admin:
+                        # Restricted projecten alleen voor effectieve leden
+                        # (direct lid of via een toegewezen team).
+                        filters.append(or_(
+                            AssistantProjectModel.visibility != "restricted",
+                            AssistantProjectModel.id.in_(member_of),
+                            AssistantProjectModel.id.in_(via_team),
+                        ))
 
                 if q:
                     like = f"%{q.strip()}%"
