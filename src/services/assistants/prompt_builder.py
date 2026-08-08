@@ -568,12 +568,8 @@ class PromptBuilder:
                 f"Gepubliceerde poorten: {', '.join(str(x) for x in p.ports)} — services "
                 "(API's/MCP-servers) die je daar start blijven geïsoleerd draaien.")
         lines.append(
-            "HARDE REGEL — alles draait in de container, niets op de host: gebruik "
-            "UITSLUITEND system__shell_exec voor commando's (git, build, test, files). "
-            "NIET beschikbaar/geblokkeerd in dit gesprek: host-scripts (shell__*), de "
-            "repo-tools (repo__*, die draaien op de host — gebruik in plaats daarvan git "
-            "in /workspace via system__shell_exec en de playground-publisher om te pushen), "
-            "en host-bestanden/serveromgeving. Beweer nooit dat je 'geen toegang' hebt — "
+            "NIET beschikbaar in dit gesprek: host-bestanden, host-scripts (shell__*) "
+            "en de serveromgeving zelf. Beweer nooit dat je 'geen toegang' hebt — "
             "binnen de container kun je alles via shell.")
         if bool(getattr(p, "data_guard", True)):
             lines.append(

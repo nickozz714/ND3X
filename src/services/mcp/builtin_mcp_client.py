@@ -170,38 +170,6 @@ class BuiltinMCPClient:
                             "in de playground-container.")
             return await self._run_script(tool[len("shell__"):], args or {})
 
-        if tool.startswith("repo__"):
-            # De repo-tools voeren git UIT OP DE HOST (tegen host-clones). In een
-            # playground-gebonden gesprek moet alles in de container gebeuren:
-            # de gecloonde repo's staan in /workspace — gebruik git via
-            # system__shell_exec, en de publisher-sidecar voor push.
-            from services.playground.execution_context import active_playground_id as _apid
-            if _apid():
-                return _err("Dit gesprek is aan een playground gekoppeld: de repo-tools draaien "
-                            "op de host en zijn hier geblokkeerd. Werk met git IN de container via "
-                            "system__shell_exec (de repo's staan in /workspace); publiceren gaat via "
-                            "de playground-publisher.")
-            # niet gebonden → normale afhandeling door de internal tool registry hieronder.
-
-        # Host-uitvoerende tools zijn in een playground-gebonden gesprek
-        # geblokkeerd: ze draaien een subprocess/CLI OP DE HOST (pandoc/latex,
-        # transfer-connectors, az). Om te garanderen dat niets op de host
-        # gebeurt, weigeren we die hier. Project-data-tools (text/file/board/
-        # workflow/secret/fabric/web_search/task) blijven wél beschikbaar —
-        # die raken de ND3X-projectstore/API, niet de host-uitvoeringsomgeving.
-        _HOST_EXEC_TOOLS = {
-            "pdf__render", "image__generate",
-            "transfer_run_route", "transfer_test_endpoint", "transfer_define_connector",
-            "system__az_login",
-        }
-        if tool in _HOST_EXEC_TOOLS:
-            from services.playground.execution_context import active_playground_id as _apid
-            if _apid():
-                return _err(f"'{tool}' draait op de host en is geblokkeerd in dit "
-                            "playground-gebonden gesprek. Voer dit uit via system__shell_exec "
-                            "in de container, of ontkoppel de playground niet en gebruik de "
-                            "container-tools.")
-
         if internal_tool_registry.has_tool(tool):
             try:
                 result = await internal_tool_registry.call(tool, args or {})
