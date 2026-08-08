@@ -44,9 +44,10 @@ def thread_usage(thread_id: str, model: Optional[str] = None, db: Session = Depe
 
 
 @router.get("/sessions")
-def usage_sessions(period: str = "month", db: Session = Depends(get_db), user=Depends(require_admin_user)):
+def usage_sessions(period: str = "month", project_id: Optional[str] = None,
+                   db: Session = Depends(get_db), user=Depends(require_admin_user)):
     since = _month_start_ts() if period == "month" else None
-    return UsageService(db).sessions(since_ts=since)
+    return UsageService(db).sessions(since_ts=since, project_id=project_id)
 
 
 @router.get("/thread/{thread_id}/breakdown")

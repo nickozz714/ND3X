@@ -130,12 +130,22 @@ class UsageService:
         }
 
     # ── per-session (per-thread) aggregation ────────────────────────────────────
-    def sessions(self, since_ts: Optional[float] = None) -> list[Dict[str, Any]]:
+    def sessions(self, since_ts: Optional[float] = None,
+                 project_id: Optional[str] = None) -> list[Dict[str, Any]]:
         """Usage grouped per conversation/thread: total tokens, a by-stage (role)
-        breakdown, and when the thread was last active. Ordered most-recent first."""
+        breakdown, and when the thread was last active. Ordered most-recent first.
+        Optioneel gefilterd op project (fase 7: thread → project)."""
         q = self.db.query(TokenUsage)
         if since_ts is not None:
             q = q.filter(TokenUsage.ts >= since_ts)
+        if project_id:
+            try:
+                from models.assistant_thread import AssistantThreadModel
+                tids = [t for (t,) in self.db.query(AssistantThreadModel.id)
+                        .filter(AssistantThreadModel.project_id == project_id).all()]
+                q = q.filter(TokenUsage.thread_id.in_(tids or ["-"]))
+            except Exception:  # noqa: BLE001 — filter is best-effort
+                pass
 
         totals = (
             q.with_entities(
@@ -163,10 +173,13 @@ class UsageService:
 
         # Friendly conversation titles (raw thread_id is opaque to users).
         titles = self._thread_titles([t[0] for t in totals])
+        projects = self._thread_projects([t[0] for t in totals])
         sessions = [
             {
                 "thread_id": thread_id,
                 "title": titles.get(thread_id),
+                "project_id": (projects.get(thread_id) or {}).get("id"),
+                "project_name": (projects.get(thread_id) or {}).get("name"),
                 "total_tokens": int(total),
                 "by_stage": by_stage.get(thread_id, {}),
                 "last_used": float(last_used) if last_used is not None else None,
@@ -175,6 +188,23 @@ class UsageService:
         ]
         sessions.sort(key=lambda s: (s["last_used"] or 0.0), reverse=True)
         return sessions
+
+    def _thread_projects(self, thread_ids: list[str]) -> Dict[str, Dict[str, Any]]:
+        """Map thread_id -> {id, name} van het project (fase 7; best-effort)."""
+        ids = [t for t in thread_ids if t]
+        if not ids:
+            return {}
+        try:
+            from models.assistant_thread import AssistantProjectModel, AssistantThreadModel
+            rows = (
+                self.db.query(AssistantThreadModel.id, AssistantProjectModel.id, AssistantProjectModel.name)
+                .join(AssistantProjectModel, AssistantProjectModel.id == AssistantThreadModel.project_id)
+                .filter(AssistantThreadModel.id.in_(ids))
+                .all()
+            )
+            return {tid: {"id": pid, "name": name} for tid, pid, name in rows}
+        except Exception:  # noqa: BLE001 — projectinfo is cosmetisch
+            return {}
 
     def _thread_titles(self, thread_ids: list[str]) -> Dict[str, Optional[str]]:
         """Map thread_id -> title (best-effort; empty when the threads table is absent)."""
@@ -375,6 +405,45 @@ class UsageService:
             })
         by_model.sort(key=lambda x: -x["total_tokens"])
 
+        # Per-project breakdown (fase 7): token_usage → thread → project. Tokens
+        # van threads zonder projectkoppeling landen in de "(geen project)"-bucket.
+        by_project: list[Dict[str, Any]] = []
+        try:
+            from models.assistant_thread import AssistantProjectModel, AssistantThreadModel
+            proj_rows = (
+                q.join(AssistantThreadModel, AssistantThreadModel.id == TokenUsage.thread_id)
+                .outerjoin(AssistantProjectModel, AssistantProjectModel.id == AssistantThreadModel.project_id)
+                .with_entities(
+                    AssistantProjectModel.id,
+                    AssistantProjectModel.name,
+                    func.coalesce(func.sum(TokenUsage.total_tokens), 0),
+                )
+                .group_by(AssistantProjectModel.id, AssistantProjectModel.name)
+                .all()
+            )
+            matched = 0
+            for pid, name, tok in proj_rows:
+                matched += int(tok)
+                by_project.append({
+                    "project_id": pid,
+                    "name": name or "(geen project)",
+                    "total_tokens": int(tok),
+                })
+            unmatched = total - matched
+            if unmatched > 0:
+                by_project.append({"project_id": None, "name": "(geen project)", "total_tokens": unmatched})
+            # Dubbele (geen project)-buckets samenvoegen.
+            merged: Dict[Optional[str], Dict[str, Any]] = {}
+            for row in by_project:
+                key = row["project_id"]
+                if key in merged:
+                    merged[key]["total_tokens"] += row["total_tokens"]
+                else:
+                    merged[key] = dict(row)
+            by_project = sorted(merged.values(), key=lambda x: -x["total_tokens"])
+        except Exception:  # noqa: BLE001 — breakdown is best-effort
+            by_project = []
+
         return {
             "since_ts": since_ts,
             "total_tokens": total,
@@ -382,6 +451,7 @@ class UsageService:
             "by_model": by_model,
             "by_provider": sorted(_grouped(TokenUsage.provider_type), key=lambda x: -x["total_tokens"]),
             "by_stage": by_stage,
+            "by_project": by_project,
         }
 
     # ── monthly budget ─────────────────────────────────────────────────────────
