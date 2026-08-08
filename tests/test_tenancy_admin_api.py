@@ -283,3 +283,38 @@ def test_team_notification_recipient_resolution(env):
     assert team_member_emails(env.db, "Support") == ["admin@acme.io", "member@acme.io"]
     assert team_member_emails(env.db, str(t["id"])) == ["admin@acme.io", "member@acme.io"]
     assert team_member_emails(env.db, "Bestaat Niet") == []
+
+
+def test_project_models_routing_roundtrip(env):
+    """AI-modellen per project: org bepaalt het aanbod, het project zet subset
+    aan; geen rijen = erven (None). Lege PUT wist en erft weer."""
+    from datetime import datetime as _dt
+    from models.provider import Provider, ProviderModel
+    from services.tenancy_service import project_enabled_model_ids
+
+    now = _dt.utcnow()
+    prov = Provider(name="p", provider_type="openai", org_id=env.org.id,
+                    created_at=now, updated_at=now)
+    env.db.add(prov); env.db.commit()
+    m1 = ProviderModel(provider_id=prov.id, model_id="gpt-5.5", capability="chat",
+                       enabled=True, created_at=now, updated_at=now)
+    m2 = ProviderModel(provider_id=prov.id, model_id="qwen3:14b", capability="chat",
+                       enabled=True, created_at=now, updated_at=now)
+    env.db.add_all([m1, m2]); env.db.commit()
+
+    p = env.client.post("/orgs/projects", json={"name": "Routing"}).json()
+    # Geen rijen → erven.
+    assert project_enabled_model_ids(env.db, p["id"]) is None
+    assert env.client.get(f"/orgs/projects/{p['id']}/models").json() == {"provider_model_ids": []}
+
+    r = env.client.put(f"/orgs/projects/{p['id']}/models",
+                       json={"provider_model_ids": [m1.id]})
+    assert r.status_code == 200 and r.json()["provider_model_ids"] == [m1.id]
+    assert project_enabled_model_ids(env.db, p["id"]) == {"gpt-5.5"}
+
+    # Lege lijst wist → weer erven; non-admin krijgt 403.
+    env.client.put(f"/orgs/projects/{p['id']}/models", json={"provider_model_ids": []})
+    assert project_enabled_model_ids(env.db, p["id"]) is None
+    env.login("member")
+    assert env.client.put(f"/orgs/projects/{p['id']}/models",
+                          json={"provider_model_ids": [m1.id]}).status_code == 403

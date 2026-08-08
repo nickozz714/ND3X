@@ -77,12 +77,28 @@ def _capability_enabled(cap: str) -> bool:
         return False
 
 
-def _is_model_allowed(model: str) -> bool:
+def _is_model_allowed(model: str, project_id: str | None = None) -> bool:
     # "Auto" (no explicit model) is allowed — the routing slots drive it. Any
     # enabled registered chat model is also allowed. There is no config default.
+    # Project-routing: staan er voor het project modellen aangezet, dan moet een
+    # expliciete keuze in die subset vallen (geen rijen = de org-set erven).
     if not model:
         return True
-    return model in _registered_chat_models()
+    if model not in _registered_chat_models():
+        return False
+    if project_id:
+        try:
+            from services.tenancy_service import project_enabled_model_ids
+            db = SessionLocal()
+            try:
+                enabled = project_enabled_model_ids(db, project_id)
+            finally:
+                db.close()
+            if enabled is not None and model not in enabled:
+                return False
+        except Exception:  # noqa: BLE001 — nooit een turn breken op deze check
+            pass
+    return True
 TerminalAskState = Literal["completed", "failed", "timed_out", "rejected"]
 
 
@@ -301,7 +317,7 @@ async def ask(req: AskRequest, ctx=Depends(require_project)) -> Dict[str, Any]:
     # Record the model used on the thread (metadata) so the chat picker can restore
     # the per-thread choice on reopen ("" = Auto/workbench routing).
     payload["model"] = model
-    if not _is_model_allowed(model):
+    if not _is_model_allowed(model, getattr(ctx, "project_id", None)):
         return {
             "thread_id": thread_id,
             "run_id": None,
@@ -384,7 +400,7 @@ async def ask_start(req: AskRequest, ctx=Depends(require_project)) -> Dict[str, 
     # Record the model used on the thread (metadata) so the chat picker can restore
     # the per-thread choice on reopen ("" = Auto/workbench routing).
     payload["model"] = model
-    if not _is_model_allowed(model):
+    if not _is_model_allowed(model, getattr(ctx, "project_id", None)):
         return {
             "thread_id": thread_id,
             "run_id": None,
@@ -458,7 +474,7 @@ async def ask_blocking(req: AskRequest, ctx=Depends(require_project)) -> AskResp
     # Record the model used on the thread (metadata) so the chat picker can restore
     # the per-thread choice on reopen ("" = Auto/workbench routing).
     payload["model"] = model
-    if not _is_model_allowed(model):
+    if not _is_model_allowed(model, getattr(ctx, "project_id", None)):
         return AskResponse(**_model_rejected_ask_response(thread_id))
 
     question = await _prepare_ask_attachments(
@@ -588,7 +604,7 @@ async def voice(
         )
 
     model = model or ""  # Auto → orchestrator resolves chat slots
-    if not _is_model_allowed(model):
+    if not _is_model_allowed(model, getattr(ctx, "project_id", None)):
         return VoiceResponse(
             mode="voice",
             thread_id=thread_id,

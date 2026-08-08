@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -63,12 +63,28 @@ def create_provider(data: ProviderCreate, db: Session = Depends(get_db), user=De
 # ── Provider models ──────────────────────────────────────────────────────────
 @router.get("/models", response_model=List[ProviderModelRead])
 def list_models(
+    request: Request,
     provider_id: Optional[int] = Query(None),
     capability: Optional[str] = Query(None),
+    project_filter: bool = Query(True),
     db: Session = Depends(get_db),
     user=Depends(require_user),
 ):
-    return _svc(db).list_models(provider_id=provider_id, capability=capability)
+    models = _svc(db).list_models(provider_id=provider_id, capability=capability)
+    # Project-routing: staan er voor het ACTIEVE project modellen aangezet, dan
+    # ziet de chat-picker alleen die subset (org blijft de bron; geen rijen =
+    # erven). Alleen chat-modellen — infra-slots (embeddings/voice) zijn org-breed.
+    if capability == "chat" and project_filter:
+        try:
+            from authentication.dependencies import require_project
+            from services.tenancy_service import project_enabled_model_ids
+            ctx = require_project(request, db)
+            enabled = project_enabled_model_ids(db, getattr(ctx, "project_id", None))
+            if enabled is not None:
+                models = [m for m in models if m.model_id in enabled]
+        except Exception:  # noqa: BLE001 — zonder projectcontext geen filter
+            pass
+    return models
 
 
 @router.post("/models", response_model=ProviderModelRead)

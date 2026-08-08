@@ -83,6 +83,20 @@ class OrgInvite(Base):
 
 # ── Projects (assistant_projects) — membership & capability grants ────────────
 
+class ProjectModel(Base):
+    """AI-modellen die op PROJECT-niveau zijn aangezet (routing). De organisatie
+    bepaalt welke providers/modellen bestaan; een project zonder rijen ERFT de
+    volledige org-set (default-open, zoals de skill/tool-grants). Met rijen is
+    alleen die subset kies- en bruikbaar in het project."""
+    __tablename__ = "project_models"
+    __table_args__ = (UniqueConstraint("project_id", "provider_model_id", name="uq_project_model"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("assistant_projects.id", ondelete="CASCADE"), index=True, nullable=False)
+    provider_model_id: Mapped[int] = mapped_column(ForeignKey("provider_models.id", ondelete="CASCADE"), index=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
+
+
 class ProjectTeam(Base):
     """Teams v1 (§8b): assign a whole TEAM to a project. Effective project
     membership = project_members ∪ members of assigned teams, resolved live —

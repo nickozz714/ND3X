@@ -314,3 +314,26 @@ def test_environment_preset_resolves_rolling_image_and_pulls(db):
     with pytest.raises(HTTPException):
         asyncio.run(_svc(db, FakeRuntime()).create(
             project_id="p1", name="X", org_id=1, created_by=1, environment="cobol"))
+
+
+def test_prompt_context_block_for_bound_run(db, monkeypatch):
+    """Een playground-gebonden run krijgt bovenaan de planner-prompt een
+    uitvoeringscontext (naam/image/repos/regels), zodat de chat 'gewoon' in de
+    container werkt. Gecachet in de payload; leeg zonder binding."""
+    import db.database as db_mod
+    from sqlalchemy.orm import sessionmaker
+    monkeypatch.setattr(db_mod, "SessionLocal", sessionmaker(bind=db.get_bind()))
+
+    from services.assistants.prompt_builder import PromptBuilder
+    _project(db)
+    pg = asyncio.run(_svc(db).create(
+        project_id="p1", name="FabricBox", org_id=1, created_by=1,
+        repos=[{"url": "https://github.com/x/data.git"}], allow_network=False))
+
+    pb = PromptBuilder.__new__(PromptBuilder)  # blokbouwer heeft geen init-state nodig
+    payload = {"_playground_id": pg["id"]}
+    block = pb._playground_context_block(payload)
+    assert "FabricBox" in block and "/workspace" in block and "data" in block
+    assert "GEEN internettoegang" in block
+    assert payload["_playground_context_block"] == block   # gecachet
+    assert pb._playground_context_block({}) == ""          # geen binding → leeg

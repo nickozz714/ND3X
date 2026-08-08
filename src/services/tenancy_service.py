@@ -137,3 +137,23 @@ def team_member_emails(db: Session, team_ref: str) -> list[str]:
         .all()
     )
     return sorted({r[0] for r in rows if r[0]})
+
+
+def project_enabled_model_ids(db: Session, project_id: str | None) -> set[str] | None:
+    """Model-id-strings die op projectniveau zijn aangezet (routing). None =
+    geen rijen geconfigureerd → het project ERFT de volledige org-set
+    (default-open, consistent met de skill/tool-grants)."""
+    if not project_id:
+        return None
+    from models.provider import ProviderModel
+    from models.tenancy import ProjectModel
+
+    rows = (
+        db.query(ProviderModel.model_id)
+        .join(ProjectModel, ProjectModel.provider_model_id == ProviderModel.id)
+        .filter(ProjectModel.project_id == project_id)
+        .all()
+    )
+    if not rows:
+        return None
+    return {r[0] for r in rows}

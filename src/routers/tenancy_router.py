@@ -538,3 +538,33 @@ def set_project_grants(project_id: str, body: GrantsIn, ctx=Depends(require_org)
             db.add(ProjectTool(project_id=project_id, tool_id=tid))
     db.commit()
     return project_access(project_id, ctx, db)
+
+
+# ── project AI-modellen (routing per project) ────────────────────────────────
+
+@router.get("/projects/{project_id}/models")
+def project_models(project_id: str, ctx=Depends(require_org), db: Session = Depends(get_db)):
+    """Per project aangezette AI-modellen (routing). Leeg = het project erft de
+    volledige org-set; met rijen is alleen die subset kies-/bruikbaar."""
+    from models.tenancy import ProjectModel
+    _project_in_org(db, ctx, project_id)
+    rows = db.query(ProjectModel).filter(ProjectModel.project_id == project_id).all()
+    return {"provider_model_ids": [r.provider_model_id for r in rows]}
+
+
+class ProjectModelsIn(BaseModel):
+    provider_model_ids: list[int]
+
+
+@router.put("/projects/{project_id}/models")
+def set_project_models(project_id: str, body: ProjectModelsIn, ctx=Depends(require_org), db: Session = Depends(get_db)):
+    """Vervang de aangezette modellen van dit project. Lege lijst = alles wissen
+    → het project erft weer de volledige org-set (default-open)."""
+    from models.tenancy import ProjectModel
+    _require_org_admin(ctx)
+    _project_in_org(db, ctx, project_id)
+    db.query(ProjectModel).filter(ProjectModel.project_id == project_id).delete()
+    for mid in set(body.provider_model_ids or []):
+        db.add(ProjectModel(project_id=project_id, provider_model_id=int(mid)))
+    db.commit()
+    return project_models(project_id, ctx, db)
