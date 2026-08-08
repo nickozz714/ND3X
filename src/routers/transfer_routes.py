@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from authentication.dependencies import require_project, require_user
+from authentication.dependencies import require_project, require_user, require_org
 from db.database import get_db
 from schemas.transfer import (
     HostCreate, HostUpdate, HostRead,
@@ -22,8 +22,10 @@ from services.transfer.transfer_service import TransferService
 router = APIRouter(prefix="/transfer", tags=["transfer"], dependencies=[Depends(require_user)])
 
 
-def _svc(db: Session = Depends(get_db)) -> TransferService:
-    return TransferService(db)
+def _svc(db: Session = Depends(get_db), ctx=Depends(require_org)) -> TransferService:
+    # Org-gescoped: hosts/credentials/parameters van andere organisaties lekken
+    # niet meer (credentials bevatten gevoelige, koppelbare metadata).
+    return TransferService(db, org_id=ctx.org_id)
 
 
 # ── hosts ───────────────────────────────────────────────────────────────────────

@@ -232,3 +232,51 @@ PROJECT kiest daaruit — en mag daarnaast eigen alternatieven voeren.
 - Follow-up (bewust nog niet): afdwinging op tool-DISPATCH-niveau (een org-
   skill die tools van een gedeselecteerde server aanroept faalt nu pas bij de
   serveraanroep zelf, niet vooraf in de catalogus).
+
+## CRUD-gates + auditronde (2026-08-08)
+
+Naast de lijstfilters is er nu een centrale SCHRIJF-gate
+`tenancy_service.assert_asset_manageable(ctx, row_project_id, what)`: admins/
+owners beheren alles; een gewoon lid beheert alleen PROJECTEIGEN rijen van zijn
+actieve project — organisatie-brede rijen (project_id NULL) zijn voor leden
+read-only. Toegepast op skills (update/delete/bulk/links), tools, MCP-servers
+(update/delete/auth/sync), meeting profiles, mail settings en notification
+recipients. Zonder deze gate kon een member org-brede assets verwijderen.
+
+Verder in deze ronde afgedicht:
+- **Workflows**: router-brede `require_user`; create/AI-generate stempelen
+  org+project; runs erven het project van hun workflow en de executor zet de
+  routing-contextvar voor de HELE run (secrets/routing/fabric/pdf/text-ingest
+  gedragen zich nu ook in workflow-runs per project); update/delete/trigger
+  gegate op project. LLM-tools `workflow__*`, `board_*`, `repo_*` draaien op de
+  projectcontext van de run i.p.v. ongescoped.
+- **Transfers**: `Host`, `Credential` en `Parameter` kregen `org_id`; de
+  service filtert inclusief (eigen org + NULL) en stempelt bij create — voorheen
+  lekten hosts/credentials (incl. koppelbare metadata) org-breed.
+- **Prompt variables**: login vereist, schrijven admin-only (uitvoerbare code).
+- **Assistants**: router-auth + admin-gates op schrijfroutes; `/full` was een
+  ongefilterde publieke dump.
+- **Serverlog `/logs`**: admin-only. **Audit-endpoints**: admin-only + optioneel
+  per-project filter (thread→project). **Background-tasks-lijst**: gescoped op
+  het actieve project.
+
+### Bewust GLOBAAL / systeem (geen projectlaag)
+- `application_settings` — platform-/orgconfiguratie (al vastgelegd).
+- `shell_scripts` — server-/hostbeheer: uitvoerbare shell-macro's die als tools
+  aan agents worden aangeboden. Dit is systeeminfrastructuur (net als de
+  Shell-console), GEEN projectcontent; beheer hoort admin-only te zijn. (Er is
+  nog geen aparte CRUD-router; wordt meegenomen wanneer die er komt.)
+
+### Bekende FE-restpunten (laag risico, gedocumenteerd)
+- Projectgescopede tiles (KeyVault, Board, Repositories, Server Files, Mail,
+  Notificaties, Workflows, Prompt Variables, Fabric, Assistants) herladen hun
+  data via de globale **page-reload bij projectwissel** (AppShell), niet via een
+  eigen `activeProjectId`-effect. Correct zolang die reload de enige manier is
+  om van project te wisselen; bij toekomstige in-place wissel moeten die tiles
+  een `activeProjectId`-dependency krijgen.
+- Enkele van die tiles tonen (nog) geen org/project-badge; de drie net
+  aangepakte secties (mail, notificaties, meeting profiles) en AI Models/MCP/
+  Skills tonen de scope wel.
+- De playground-**terminal-WebSocket** valt buiten de `X-ND3X-Project`-header
+  (browser-WS kan geen header zetten); auth loopt via het JWT-querytoken met
+  een effectief-lidmaatschapscheck op het project in de backend.

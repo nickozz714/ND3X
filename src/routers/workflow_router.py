@@ -125,6 +125,18 @@ def list_workflows(
     return result
 
 
+
+
+def _assert_wf_manageable(db, ctx, workflow_id: int):
+    """Leden beheren alleen projecteigen workflows van hun actieve project;
+    org-brede workflows zijn voor leden read-only."""
+    from models.workflow import Workflow
+    from services.tenancy_service import assert_asset_manageable
+    row = db.get(Workflow, workflow_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Workflow not found")
+    assert_asset_manageable(ctx, getattr(row, "project_id", None), what="workflows")
+
 @router.get("/{workflow_id}", response_model=WorkflowRead)
 def get_workflow(workflow_id: int, service: WorkflowService = Depends(get_workflow_service)):
     log.infox(
@@ -146,7 +158,10 @@ def update_workflow(
     workflow_id: int,
     data: WorkflowUpdate,
     service: WorkflowService = Depends(get_workflow_service),
+    db: Session = Depends(get_db),
+    ctx=Depends(require_project),
 ):
+    _assert_wf_manageable(db, ctx, workflow_id)
     log.infox(
         "Workflow bijwerken gestart",
         workflow_id=workflow_id,
@@ -167,7 +182,9 @@ def update_workflow(
 
 
 @router.delete("/{workflow_id}")
-def delete_workflow(workflow_id: int, service: WorkflowService = Depends(get_workflow_service)):
+def delete_workflow(workflow_id: int, service: WorkflowService = Depends(get_workflow_service),
+                    db: Session = Depends(get_db), ctx=Depends(require_project)):
+    _assert_wf_manageable(db, ctx, workflow_id)
     log.infox(
         "Workflow verwijderen gestart",
         workflow_id=workflow_id,
@@ -186,7 +203,14 @@ def trigger_workflow(
     data: WorkflowTriggerRequest,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
+    ctx=Depends(require_project),
 ):
+    # Alleen een workflow uit het eigen project (of org-breed) mag getriggerd.
+    from models.workflow import Workflow as _WF
+    _wf = db.get(_WF, workflow_id)
+    if _wf is not None and getattr(_wf, "project_id", None) not in (None, getattr(ctx, "project_id", None)) \
+            and getattr(ctx, "org_role", None) not in ("owner", "admin"):
+        raise HTTPException(status_code=403, detail="Workflow hoort bij een ander project")
     """Manual trigger.
 
     This creates the run immediately. The BackgroundTasks executor is a dev-friendly

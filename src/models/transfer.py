@@ -30,6 +30,7 @@ class Host(Base):
     __tablename__ = "transfer_hosts"
 
     id = Column(Integer, primary_key=True, index=True)
+    org_id = Column(Integer, nullable=True, index=True)  # tenant scope (multi-tenancy)
     hostname = Column(String(255), nullable=False)
     port = Column(Integer, nullable=True)
     description = Column(Text, nullable=True)
@@ -44,6 +45,7 @@ class Credential(Base):
     __tablename__ = "transfer_credentials"
 
     id = Column(Integer, primary_key=True, index=True)
+    org_id = Column(Integer, nullable=True, index=True)  # tenant scope (multi-tenancy)
     credential_type = Column(String(32), nullable=False)  # SFTP|FILE|OAUTH|SAS_TOKEN|ACCESS_KEY
     name = Column(String(255), nullable=True)
     username = Column(String(255), nullable=True)
@@ -105,6 +107,7 @@ class Parameter(Base):
     __tablename__ = "transfer_parameters"
 
     id = Column(Integer, primary_key=True, index=True)
+    org_id = Column(Integer, nullable=True, index=True)  # tenant scope (multi-tenancy)
     name = Column(String(120), nullable=False)            # the connector option key (e.g. "delay")
     display_name = Column(String(255), nullable=True)
     parameter_type = Column(String(16), nullable=False, default="VALUE")       # VALUE|BOOLEAN
