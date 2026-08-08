@@ -372,7 +372,12 @@ class WorkflowExecutor:
             return [self._inject_secrets(v, collected) for v in value]
         if not isinstance(value, str) or not SecretService.has_placeholder(value):
             return value
-        resolved, values, unresolved = SecretService(self.workflow_repository.db).resolve_placeholders(value)
+        # Project-gescoped voor de lopende run (contextvar): projectsecrets +
+        # org-brede; buiten een run (project None) blijft dit ongescoped.
+        from services.providers.routing_context import routing_project_id
+        resolved, values, unresolved = SecretService(
+            self.workflow_repository.db, project_id=routing_project_id()
+        ).resolve_placeholders(value)
         if unresolved:
             raise ValueError(f"Unknown secret(s): {', '.join(sorted(set(unresolved)))}")
         collected.extend(values)

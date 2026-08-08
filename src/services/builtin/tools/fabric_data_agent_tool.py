@@ -51,7 +51,9 @@ async def fabric_data_agent_query(args: Dict[str, Any]) -> Dict[str, Any]:
 
     db = SessionLocal()
     try:
-        svc = FabricDataAgentService(db)
+        # Project-gescoped voor de lopende run: projectagents + org-brede.
+        from services.providers.routing_context import routing_project_id
+        svc = FabricDataAgentService(db, project_id=routing_project_id())
         enabled = svc.list_enabled()
         if not enabled:
             return {"status": "error", "error": "No Fabric Data Agents are configured. Add one under AI Models → Fabric Data Agents."}

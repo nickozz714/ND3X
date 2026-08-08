@@ -516,9 +516,11 @@ class PromptBuilder:
         try:
             from db.database import SessionLocal
             from services.fabric.fabric_data_agent_service import FabricDataAgentService
+            from services.providers.routing_context import routing_project_id
             db = SessionLocal()
             try:
-                agents = FabricDataAgentService(db).list_enabled()
+                # Manifest gescoped op het project van de run (contextvar).
+                agents = FabricDataAgentService(db, project_id=routing_project_id()).list_enabled()
             finally:
                 db.close()
             if not agents:

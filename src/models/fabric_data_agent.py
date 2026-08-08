@@ -25,6 +25,7 @@ class FabricDataAgent(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     org_id = Column(Integer, nullable=True, index=True)  # tenant scope (multi-tenancy phase 1)
+    project_id = Column(String(128), nullable=True, index=True)  # project scope; NULL = org-breed
     # Short stable slug the orchestrator passes as `agent` (e.g. "sales").
     name = Column(String(120), unique=True, nullable=False, index=True)
     display_name = Column(String(255), nullable=True)

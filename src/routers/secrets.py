@@ -10,7 +10,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
-from authentication.dependencies import require_user
+from authentication.dependencies import require_project, require_user
 from component.logging import get_logger
 from db.database import get_db
 from schemas.secret import (
@@ -43,30 +43,30 @@ def _meta(row) -> SecretMetadata:
 
 
 @router.get("", response_model=list[SecretMetadata])
-def list_secrets(db: Session = Depends(get_db), user=Depends(require_user)):
-    return [_meta(r) for r in SecretService(db).list()]
+def list_secrets(db: Session = Depends(get_db), user=Depends(require_user), ctx=Depends(require_project)):
+    return [_meta(r) for r in SecretService(db, project_id=ctx.project_id).list()]
 
 
 @router.post("/import-env", response_model=ImportEnvResult)
-def import_env(body: ImportEnvRequest, db: Session = Depends(get_db), user=Depends(require_user)):
+def import_env(body: ImportEnvRequest, db: Session = Depends(get_db), user=Depends(require_user), ctx=Depends(require_project)):
     assert_expert_role(user)
     try:
-        return ImportEnvResult(**SecretService(db).import_env(body.content, overwrite=body.overwrite))
+        return ImportEnvResult(**SecretService(db, project_id=ctx.project_id).import_env(body.content, overwrite=body.overwrite))
     except SecretError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
 
 @router.get("/{name}", response_model=SecretMetadata)
-def get_secret(name: str, db: Session = Depends(get_db), user=Depends(require_user)):
-    row = SecretService(db).get(name)
+def get_secret(name: str, db: Session = Depends(get_db), user=Depends(require_user), ctx=Depends(require_project)):
+    row = SecretService(db, project_id=ctx.project_id).get(name)
     if row is None:
         raise HTTPException(status_code=404, detail=f"Secret '{name}' not found")
     return _meta(row)
 
 
 @router.get("/{name}/value", response_model=SecretValueObfuscated)
-def get_secret_value(name: str, db: Session = Depends(get_db), user=Depends(require_user)):
-    svc = SecretService(db)
+def get_secret_value(name: str, db: Session = Depends(get_db), user=Depends(require_user), ctx=Depends(require_project)):
+    svc = SecretService(db, project_id=ctx.project_id)
     row = svc.get(name)
     if row is None:
         raise HTTPException(status_code=404, detail=f"Secret '{name}' not found")
@@ -78,28 +78,28 @@ def get_secret_value(name: str, db: Session = Depends(get_db), user=Depends(requ
 
 
 @router.post("", response_model=SecretMetadata, status_code=201)
-def create_secret(data: SecretCreate, db: Session = Depends(get_db), user=Depends(require_user)):
+def create_secret(data: SecretCreate, db: Session = Depends(get_db), user=Depends(require_user), ctx=Depends(require_project)):
     assert_expert_role(user)
     try:
-        return _meta(SecretService(db).create(data))
+        return _meta(SecretService(db, project_id=ctx.project_id).create(data))
     except SecretError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
 
 @router.put("/{name}", response_model=SecretMetadata)
-def update_secret(name: str, data: SecretUpdate, db: Session = Depends(get_db), user=Depends(require_user)):
+def update_secret(name: str, data: SecretUpdate, db: Session = Depends(get_db), user=Depends(require_user), ctx=Depends(require_project)):
     assert_expert_role(user)
     try:
-        return _meta(SecretService(db).update(name, data))
+        return _meta(SecretService(db, project_id=ctx.project_id).update(name, data))
     except SecretError as exc:
         raise HTTPException(status_code=404 if "not found" in str(exc) else 400, detail=str(exc))
 
 
 @router.delete("/{name}", response_model=DeleteResponse)
-def delete_secret(name: str, db: Session = Depends(get_db), user=Depends(require_user)):
+def delete_secret(name: str, db: Session = Depends(get_db), user=Depends(require_user), ctx=Depends(require_project)):
     assert_expert_role(user)
     try:
-        SecretService(db).delete(name)
+        SecretService(db, project_id=ctx.project_id).delete(name)
     except SecretError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     return DeleteResponse(ok=True, deleted=name)

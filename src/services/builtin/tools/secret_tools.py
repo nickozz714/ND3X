@@ -32,9 +32,11 @@ log = get_logger(__name__)
 )
 async def secret_list(_args: Dict[str, Any]) -> Dict[str, Any]:
     from db.database import SessionLocal
+    from services.providers.routing_context import routing_project_id
     from services.secret_service import SecretService
     with SessionLocal() as db:
-        rows = SecretService(db).list()
+        # Project-gescoped voor de lopende run: projectsecrets + org-brede.
+        rows = SecretService(db, project_id=routing_project_id()).list()
         return {
             "status": "success",
             "secrets": [

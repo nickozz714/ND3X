@@ -178,3 +178,31 @@ teams to mean anything, project access must become a real model first.
 Rollout v1 = 8a + 8b (schema via reconciler, resolver + enforcement + admin
 API/GUI: teams-picker in project detail, visibility toggle), 8c as a follow-up.
 Backward-safe: every existing project stays visibility=org.
+
+## Project-scoping batch (2026-08-08)
+
+Fase 6/7-patroon toegepast (default-open: rij mét project_id hoort bij dat
+project; project_id NULL = org-breed; stempeling met het actieve project bij
+aanmaken; LLM-tool-paden stempelen/filteren via de routing-contextvar):
+
+- **Meeting Profiles, Mail Settings, Notification Recipients**: project_id +
+  gescopede service/repository; projectspecifieke actieve mailinstelling wint
+  boven de org-brede. Interne callers (mailer/notifier, import/export) blijven
+  bewust ongescoped.
+- **Text-docs (Documenten + Server Files)**: ingest stempelt org+project;
+  `/ui/text/files` filtert op project. Beslissing: LOGISCHE scoping via de
+  doc-rij, geen fysieke per-project submap — bestaande pad-lookups blijven
+  intact en bestanden zonder doc-rij blijven org-breed zichtbaar.
+- **PDF Templates**: fysieke projectlaag in `_projects/<project_id>/`;
+  org-templates overal bruikbaar, projecttemplate wint bij naamconflict (ook
+  in render en de LLM-tool).
+- **KeyVault (secrets)**: project_id scopet ZICHTBAARHEID/bruikbaarheid
+  (lijst, tool-listing, workflow-placeholderresolutie). Naam blijft globaal
+  uniek (bestaande unique-constraint; SQLite kan die niet zonder rebuild
+  aanpassen) — dus geen naam-shadowing per project.
+- **Fabric Data Agents**: project_id op de agent; admin-CRUD stempelt met het
+  actieve project, het planner-manifest en de query-tool filteren op het
+  project van de run.
+- **Builtins / application_settings**: BEWUST niet project-gescoped — dit is
+  systeem-/orgconfiguratie (cache, budgetten, gedragstoggles). Admin-only via
+  de bestaande gates; een projectlaag zou hier config-drift veroorzaken.
