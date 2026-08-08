@@ -139,6 +139,8 @@ class MCPServerUpdate(BaseModel):
 
 class MCPServerResponse(MCPServerBase):
     id: int
+    # Projecteigen server (alleen in dat project) of NULL = organisatie-breed.
+    project_id: Optional[str] = None
 
     last_synced_at: Optional[datetime] = None
     last_sync_status: Optional[str] = None

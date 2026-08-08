@@ -61,6 +61,8 @@ class SkillUpdate(BaseModel):
 
 class SkillRead(SkillBase):
     id: int
+    # Projecteigen skill (alleen in dat project) of NULL = organisatie-breed.
+    project_id: Optional[str] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
 

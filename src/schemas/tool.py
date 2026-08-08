@@ -58,6 +58,7 @@ class ToolUpdate(BaseModel):
 
 class ToolResponse(ToolBase):
     id: int
+    project_id: Optional[str] = None  # projecteigen (volgt de server) of NULL = org-breed
     created_at: datetime
     updated_at: datetime
     mcp_server: Optional[MCPServerMiniResponse] = None
