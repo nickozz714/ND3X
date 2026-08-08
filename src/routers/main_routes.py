@@ -297,14 +297,19 @@ async def ask(req: AskRequest, ctx=Depends(require_project)) -> Dict[str, Any]:
             payload["project_id"] = str(_proj)
     if _proj:
         from db.database import SessionLocal as _SL
+        from services.tenancy_service import project_foreign_skill_names as _pfs
         from services.tenancy_service import project_skill_grants as _psg
         _gdb = _SL()
         try:
             _grants = _psg(_gdb, str(_proj))
+            _foreign = _pfs(_gdb, str(_proj))
         finally:
             _gdb.close()
         if _grants is not None:
             payload["_project_skill_grants"] = _grants
+        if _foreign:
+            # Projecteigen skills van andere projecten bestaan hier niet.
+            payload["_project_excluded_skills"] = _foreign
 
     thread_id = req.thread_id or payload.get("thread_id")
     if not thread_id:
@@ -380,14 +385,19 @@ async def ask_start(req: AskRequest, ctx=Depends(require_project)) -> Dict[str, 
             payload["project_id"] = str(_proj)
     if _proj:
         from db.database import SessionLocal as _SL
+        from services.tenancy_service import project_foreign_skill_names as _pfs
         from services.tenancy_service import project_skill_grants as _psg
         _gdb = _SL()
         try:
             _grants = _psg(_gdb, str(_proj))
+            _foreign = _pfs(_gdb, str(_proj))
         finally:
             _gdb.close()
         if _grants is not None:
             payload["_project_skill_grants"] = _grants
+        if _foreign:
+            # Projecteigen skills van andere projecten bestaan hier niet.
+            payload["_project_excluded_skills"] = _foreign
 
     thread_id = req.thread_id or payload.get("thread_id")
     if not thread_id:
@@ -454,14 +464,19 @@ async def ask_blocking(req: AskRequest, ctx=Depends(require_project)) -> AskResp
             payload["project_id"] = str(_proj)
     if _proj:
         from db.database import SessionLocal as _SL
+        from services.tenancy_service import project_foreign_skill_names as _pfs
         from services.tenancy_service import project_skill_grants as _psg
         _gdb = _SL()
         try:
             _grants = _psg(_gdb, str(_proj))
+            _foreign = _pfs(_gdb, str(_proj))
         finally:
             _gdb.close()
         if _grants is not None:
             payload["_project_skill_grants"] = _grants
+        if _foreign:
+            # Projecteigen skills van andere projecten bestaan hier niet.
+            payload["_project_excluded_skills"] = _foreign
 
     thread_id = req.thread_id or payload.get("thread_id")
     if not thread_id:

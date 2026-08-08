@@ -216,6 +216,47 @@ def set_skill_enabled(
     return SkillService(db).update(skill_id, SkillUpdate(is_enabled=body.enabled), user=user)
 
 
+@router.post("/{skill_id}/promote", response_model=SkillRead)
+def promote_skill_to_org(
+    skill_id: int,
+    db: Session = Depends(get_db),
+    user=Depends(require_admin_user),
+):
+    """Promoveer een PROJECTEIGEN skill naar organisatieniveau (admin) zodat
+    hij centraal beschikbaar wordt. Dependency-check: alle gekoppelde tools
+    moeten org-breed zijn (hun MCP-server eerst promoveren) — anders zou de
+    skill elders verwijzen naar tools die daar niet bestaan."""
+    from models.mcp_server import MCPServer
+    from models.skill import Skill
+    from models.skill_tool import SkillTool
+    from models.tool import Tool
+
+    skill = db.get(Skill, skill_id)
+    if skill is None:
+        raise HTTPException(status_code=404, detail="Skill niet gevonden")
+    if skill.project_id is None:
+        raise HTTPException(status_code=400, detail="Skill is al organisatie-breed")
+
+    blockers = (
+        db.query(MCPServer.name)
+        .join(Tool, Tool.mcp_server_id == MCPServer.id)
+        .join(SkillTool, SkillTool.tool_id == Tool.id)
+        .filter(SkillTool.skill_id == skill_id, MCPServer.project_id.isnot(None))
+        .distinct()
+        .all()
+    )
+    if blockers:
+        names = ", ".join(sorted(b[0] for b in blockers))
+        raise HTTPException(
+            status_code=400,
+            detail=f"Skill gebruikt tools van projecteigen MCP-server(s): {names} — promoveer die eerst naar de organisatie",
+        )
+    skill.project_id = None
+    db.commit()
+    db.refresh(skill)
+    return skill
+
+
 @router.delete("/{skill_id}")
 def delete_skill(
     skill_id: int,

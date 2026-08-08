@@ -17,13 +17,23 @@ class ToolRepository:
     def get_all(self, skip: int = 0, limit: int = 100, org_id: int | None = None,
                 project_id: str | None = None) -> list[Tool]:
         logger.debug("Fetching all tool (skip=%d, limit=%d)", skip, limit)
+        from models.mcp_server import MCPServer
         q = self.db.query(Tool)
         if org_id is not None:
             # Tenancy: this org's tools; NULL = shared/legacy rows stay visible.
             q = q.filter(or_(Tool.org_id == org_id, Tool.org_id.is_(None)))
-        # Phase 6: org catalog (project NULL) + the active project's own tools.
+        # Tools volgen hun MCP-server: projecteigen server → alleen in dat
+        # project; org-server → alleen als hij (bij een selectie) in het
+        # project is aangezet. Geen selectie = alle org-servers (default-open).
         if project_id:
-            q = q.filter(or_(Tool.project_id.is_(None), Tool.project_id == project_id))
+            from services.tenancy_service import project_mcp_server_selection
+            selection = project_mcp_server_selection(self.db, project_id)
+            q = q.join(MCPServer, MCPServer.id == Tool.mcp_server_id)
+            own = MCPServer.project_id == project_id
+            org_wide = MCPServer.project_id.is_(None)
+            if selection is not None:
+                org_wide = org_wide & MCPServer.id.in_(selection)
+            q = q.filter(or_(own, org_wide))
         else:
             q = q.filter(Tool.project_id.is_(None))
         return q.offset(skip).limit(limit).all()

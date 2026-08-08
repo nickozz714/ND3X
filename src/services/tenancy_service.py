@@ -91,6 +91,29 @@ def project_skill_grants(db: Session, project_id: str | None) -> list[str] | Non
     return sorted(set(names) | {r[0] for r in sys_rows})
 
 
+def project_foreign_skill_names(db: Session, project_id: str | None) -> list[str]:
+    """Namen van PROJECTEIGEN skills van ANDERE projecten — die bestaan buiten
+    hun eigen project simpelweg niet en zijn dus overal elders uitgesloten,
+    ongeacht de grants (default-open geldt alleen voor org-brede skills)."""
+    from models.skill import Skill
+    q = db.query(Skill.name).filter(Skill.project_id.isnot(None))
+    if project_id:
+        q = q.filter(Skill.project_id != project_id)
+    return sorted(r[0] for r in q.all())
+
+
+def project_mcp_server_selection(db: Session, project_id: str | None) -> set[int] | None:
+    """Op projectniveau aangezette MCP-servers (org-aanbod). None = geen
+    selectie geconfigureerd → het project erft ALLE org-servers (default-open).
+    Projecteigen servers vallen buiten deze selectie en doen altijd mee."""
+    if not project_id:
+        return None
+    from models.tenancy import ProjectMcpServer
+    rows = (db.query(ProjectMcpServer.mcp_server_id)
+            .filter(ProjectMcpServer.project_id == project_id).all())
+    return {r[0] for r in rows} or None
+
+
 def effective_project_member_ids(db: Session, project_id: str) -> set[int]:
     """Teams v1 (§8b): user ids with access to a project = direct members ∪
     members of teams assigned to it. Always resolved live — never materialised —

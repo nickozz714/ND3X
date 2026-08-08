@@ -469,3 +469,77 @@ def test_org_default_outside_project_subset_is_not_used(env):
     # Buiten projectcontext blijft de org-toewijzing gewoon werken.
     set_routing_project(None)
     assert reg.resolve_slot("chat.hardrule").model_id == "default-model"
+
+
+def test_mcp_selection_tools_follow_server_and_foreign_skills_excluded(env):
+    """MCP-laag: tools volgen hun server — projecteigen server ⇒ tools alleen
+    daar; org-server ⇒ tools alleen als de server (bij een selectie) in het
+    project is aangezet (geen selectie = alles, default-open). Projecteigen
+    skills van andere projecten zijn overal elders uitgesloten."""
+    from datetime import datetime as _dt
+    from models.mcp_server import MCPServer
+    from models.skill import Skill
+    from models.tool import Tool
+    from repository.tool_repository import ToolRepository
+    from services.tenancy_service import (
+        project_foreign_skill_names, project_mcp_server_selection,
+    )
+
+    now = _dt.utcnow()
+    p1 = env.client.post("/orgs/projects", json={"name": "Mcp1"}).json()
+    p2 = env.client.post("/orgs/projects", json={"name": "Mcp2"}).json()
+
+    def mk_server(name, project_id=None):
+        s = MCPServer(name=name, slug=name, server_type="http", base_url="http://x",
+                      is_enabled=True, project_id=project_id,
+                      created_at=now, updated_at=now)
+        env.db.add(s); env.db.commit(); env.db.refresh(s)
+        return s
+
+    def mk_tool(server, name):
+        t = Tool(mcp_server_id=server.id, project_id=server.project_id,
+                 remote_name=name, name=name, description="d", argument={},
+                 type="mcp", tool_instructions="", created_at=now, updated_at=now)
+        env.db.add(t); env.db.commit(); env.db.refresh(t)
+        return t
+
+    s_org_a = mk_server("org-a")
+    s_org_b = mk_server("org-b")
+    s_own = mk_server("own-p1", project_id=p1["id"])
+    t_a = mk_tool(s_org_a, "tool-a")
+    t_b = mk_tool(s_org_b, "tool-b")
+    t_own = mk_tool(s_own, "tool-own")
+
+    repo = ToolRepository(env.db)
+    # Geen selectie: alle org-tools + de eigen projecttools.
+    names = {t.name for t in repo.get_all(project_id=p1["id"])}
+    assert {"tool-a", "tool-b", "tool-own"} <= names
+    # Ander project ziet de projecteigen tool NIET.
+    assert "tool-own" not in {t.name for t in repo.get_all(project_id=p2["id"])}
+
+    # Selectie: alleen org-a aangezet → tool-b verdwijnt, eigen tool blijft.
+    r = env.client.put(f"/orgs/projects/{p1['id']}/mcp-servers",
+                       json={"mcp_server_ids": [s_org_a.id]})
+    assert r.status_code == 200 and r.json()["mcp_server_ids"] == [s_org_a.id]
+    assert project_mcp_server_selection(env.db, p1["id"]) == {s_org_a.id}
+    names = {t.name for t in repo.get_all(project_id=p1["id"])}
+    assert "tool-a" in names and "tool-own" in names and "tool-b" not in names
+
+    # Lege selectie = default-open terug.
+    env.client.put(f"/orgs/projects/{p1['id']}/mcp-servers", json={"mcp_server_ids": []})
+    assert project_mcp_server_selection(env.db, p1["id"]) is None
+
+    # Alleen admins zetten de selectie.
+    env.login("member")
+    assert env.client.put(f"/orgs/projects/{p1['id']}/mcp-servers",
+                          json={"mcp_server_ids": [s_org_a.id]}).status_code == 403
+    env.login("owner")
+
+    # Projecteigen skills van ANDERE projecten zijn uitgesloten.
+    env.db.add_all([
+        Skill(name="org-skill", description="", instructions=""),
+        Skill(name="p1-skill", description="", instructions="", project_id=p1["id"]),
+        Skill(name="p2-skill", description="", instructions="", project_id=p2["id"]),
+    ]); env.db.commit()
+    assert project_foreign_skill_names(env.db, p1["id"]) == ["p2-skill"]
+    assert set(project_foreign_skill_names(env.db, None)) == {"p1-skill", "p2-skill"}

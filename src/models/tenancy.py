@@ -137,6 +137,21 @@ class ProjectMember(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
 
 
+class ProjectMcpServer(Base):
+    """MCP-servers die op PROJECT-niveau zijn aangezet. De organisatie bepaalt
+    het aanbod (mcp_servers met project_id NULL); een project zonder rijen ERFT
+    de volledige org-set (default-open). Met rijen is alleen die subset — plus
+    de projecteigen servers — zichtbaar en bruikbaar; hun tools volgen de
+    server automatisch."""
+    __tablename__ = "project_mcp_servers"
+    __table_args__ = (UniqueConstraint("project_id", "mcp_server_id", name="uq_project_mcp_server"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("assistant_projects.id", ondelete="CASCADE"), index=True, nullable=False)
+    mcp_server_id: Mapped[int] = mapped_column(ForeignKey("mcp_server.id", ondelete="CASCADE"), index=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
+
+
 class ProjectSkill(Base):
     """Grant: this project's sessions may use this skill (enforced in phase 4)."""
     __tablename__ = "project_skills"

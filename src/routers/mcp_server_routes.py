@@ -1,4 +1,4 @@
-from authentication.dependencies import require_org, require_project
+from authentication.dependencies import require_admin_user, require_org, require_project
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
@@ -108,6 +108,30 @@ async def delete(
         await stdio_process_manager.stop_server(name=server.slug)
 
     return service.delete(mcp_server_id)
+
+
+# ── Promotie project → organisatie ───────────────────────────────────────────
+
+@router.post("/{mcp_server_id}/promote", response_model=MCPServerResponse,
+             dependencies=[Depends(require_admin_user)])
+def promote_to_org(
+    mcp_server_id: int,
+    db: Session = Depends(get_db),
+    service: MCPServerService = Depends(get_server_service),
+):
+    """Promoveer een PROJECTEIGEN MCP-server naar organisatieniveau (admin):
+    de server — en al zijn tools — worden centraal beschikbaar voor alle
+    projecten (binnen een eventuele projectselectie)."""
+    from models.tool import Tool
+    server = service.get_by_id(mcp_server_id)
+    if server.project_id is None:
+        raise HTTPException(status_code=400, detail="Server is al organisatie-breed")
+    server.project_id = None
+    for t in db.query(Tool).filter(Tool.mcp_server_id == mcp_server_id).all():
+        t.project_id = None
+    db.commit()
+    db.refresh(server)
+    return server
 
 
 # ── Auth ──────────────────────────────────────────────────────────────────────

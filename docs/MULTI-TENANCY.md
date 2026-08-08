@@ -206,3 +206,29 @@ aanmaken; LLM-tool-paden stempelen/filteren via de routing-contextvar):
 - **Builtins / application_settings**: BEWUST niet project-gescoped — dit is
   systeem-/orgconfiguratie (cache, budgetten, gedragstoggles). Admin-only via
   de bestaande gates; een projectlaag zou hier config-drift veroorzaken.
+
+## MCP Servers / Tools / Skills gelaagd (2026-08-08)
+
+Zelfde governance als AI-modellen: de ORGANISATIE bepaalt het aanbod, het
+PROJECT kiest daaruit — en mag daarnaast eigen alternatieven voeren.
+
+- **MCP-servers**: org-servers hebben project_id NULL; een in projectcontext
+  aangemaakte server is PROJECTEIGEN (alleen daar zichtbaar/bruikbaar).
+  Selectie per project via `project_mcp_servers` (GET/PUT
+  /orgs/projects/{id}/mcp-servers, admin): geen rijen = het volledige
+  org-aanbod (default-open); met rijen alleen die subset + de eigen servers.
+- **Tools volgen hun server** (tools zijn servergebonden): de sync stempelt
+  tool.project_id/org_id vanaf de server; de tool-lijst filtert via de server
+  (projecteigen server ⇒ alleen dat project; org-server ⇒ alleen als hij in
+  de selectie zit).
+- **Skills**: in projectcontext aangemaakte skills zijn projecteigen;
+  projecteigen skills van ANDERE projecten zijn in sessies onvoorwaardelijk
+  uitgesloten (payload `_project_excluded_skills`, gehandhaafd in de
+  pipeline naast de fase-4 grants).
+- **Promotie project → org (admin)**: `POST /mcp-servers/{id}/promote`
+  (server + al zijn tools worden org-breed) en `POST /skills/{id}/promote`
+  (geweigerd zolang de skill tools van een projecteigen server gebruikt —
+  eerst de server promoveren; volgorde servers → tools → skills).
+- Follow-up (bewust nog niet): afdwinging op tool-DISPATCH-niveau (een org-
+  skill die tools van een gedeselecteerde server aanroept faalt nu pas bij de
+  serveraanroep zelf, niet vooraf in de catalogus).

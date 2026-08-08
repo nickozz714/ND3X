@@ -945,6 +945,11 @@ class AssistantPipelineRunner:
         # text_document_management — its text__* tools are now always-on builtins). Keep the
         # valid skills + builtin tools and warn; only truly-unknown names are dropped.
         allowed_skills = self.tool_guard.allowed_skill_names_for(assistant.config)
+        # Projecteigen skills van ANDERE projecten bestaan in deze sessie niet —
+        # onvoorwaardelijk uitgesloten, los van de grants hieronder.
+        excluded = payload.get("_project_excluded_skills")
+        if isinstance(excluded, list) and excluded:
+            allowed_skills = {s for s in allowed_skills if s not in set(excluded)}
         # Phase 4 (multi-tenancy): a project with configured skill grants limits the
         # session to exactly those skills — the hard capability boundary per project.
         project_grants = payload.get("_project_skill_grants")

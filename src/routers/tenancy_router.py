@@ -582,6 +582,40 @@ def set_project_models(project_id: str, body: ProjectModelsIn, ctx=Depends(requi
     return out
 
 
+@router.get("/projects/{project_id}/mcp-servers")
+def project_mcp_servers(project_id: str, ctx=Depends(require_org), db: Session = Depends(get_db)):
+    """Per project aangezette MCP-servers. Leeg = het project erft het
+    volledige org-aanbod (default-open); projecteigen servers doen altijd mee."""
+    from models.tenancy import ProjectMcpServer
+    _project_in_org(db, ctx, project_id)
+    rows = db.query(ProjectMcpServer).filter(ProjectMcpServer.project_id == project_id).all()
+    return {"mcp_server_ids": [r.mcp_server_id for r in rows]}
+
+
+class ProjectMcpServersIn(BaseModel):
+    mcp_server_ids: list[int]
+
+
+@router.put("/projects/{project_id}/mcp-servers")
+def set_project_mcp_servers(project_id: str, body: ProjectMcpServersIn, ctx=Depends(require_org), db: Session = Depends(get_db)):
+    """Vervang de aangezette MCP-servers van dit project. Lege lijst = alles
+    wissen → het project erft weer het volledige org-aanbod. De tools volgen
+    de server automatisch (aanbod- en runtimefiltering)."""
+    from models.mcp_server import MCPServer
+    from models.tenancy import ProjectMcpServer
+    _require_org_admin(ctx)
+    _project_in_org(db, ctx, project_id)
+    subset = {int(x) for x in (body.mcp_server_ids or [])}
+    for sid in subset:
+        if db.get(MCPServer, sid) is None:
+            raise HTTPException(status_code=404, detail=f"MCP-server {sid} bestaat niet")
+    db.query(ProjectMcpServer).filter(ProjectMcpServer.project_id == project_id).delete()
+    for sid in subset:
+        db.add(ProjectMcpServer(project_id=project_id, mcp_server_id=sid))
+    db.commit()
+    return project_mcp_servers(project_id, ctx, db)
+
+
 # ── project routing (slot-overrides; door projectleden instelbaar) ───────────
 
 def _require_project_member_or_admin(db: Session, ctx, project_id: str) -> None:
