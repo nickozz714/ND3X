@@ -320,11 +320,15 @@ class SkillService:
             "assistants": self.get_assistants_for_skill(skill_id),
         }
 
-    def get_all_with_relations(self, skip: int = 0, limit: int = 100, include_disabled: bool = True):
+    def get_all_with_relations(self, skip: int = 0, limit: int = 100, include_disabled: bool = True, org_id: int | None = None, project_id: str | None = None):
+        # Zelfde org/project-scoping als de kale lijst — anders "verdwijnen"
+        # projecteigen skills uit de FE (die /full als voorkeurslijst gebruikt).
         skills = self.get_all(
             skip=skip,
             limit=limit,
             include_disabled=include_disabled,
+            org_id=org_id,
+            project_id=project_id,
         )
 
         return [

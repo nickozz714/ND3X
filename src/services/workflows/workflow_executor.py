@@ -1110,6 +1110,18 @@ class WorkflowExecutor:
             self.run_repository.mark_failed(run_id, error="Workflow not found")
             raise ValueError(f"Workflow not found: {run.workflow_id}")
 
+        # Fase 6/7: de HELE run draait in de projectcontext van zijn workflow
+        # (contextvar) — daarmee gedragen secrets, project-routing, fabric,
+        # pdf-templates en text-ingest zich binnen een workflow-run hetzelfde
+        # als in een chat-run. Zonder project (org-brede workflow) blijft de
+        # context leeg en geldt het org-brede gedrag.
+        try:
+            from services.providers.routing_context import set_routing_project
+            set_routing_project(getattr(run, "project_id", None)
+                                or getattr(workflow, "project_id", None))
+        except Exception:  # noqa: BLE001 — context mag een run nooit blokkeren
+            pass
+
         log.infox(
             "Workflow geladen voor execution",
             workflow_run_id=getattr(run, "id", None),

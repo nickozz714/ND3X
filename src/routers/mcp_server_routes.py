@@ -33,6 +33,14 @@ def get_sync_service(db: Session = Depends(get_db)) -> MCPServerSyncService:
 
 # ── CRUD ──────────────────────────────────────────────────────────────────────
 
+def _assert_server_manageable(ctx, server) -> None:
+    """Schrijf-gate (fase 6/7): admins beheren alles; leden alleen projecteigen
+    servers van hun actieve project. Org-brede servers zijn voor leden read-only."""
+    from services.tenancy_service import assert_asset_manageable
+    assert_asset_manageable(ctx, getattr(server, "project_id", None), what="MCP-servers")
+
+
+
 @router.get("", response_model=list[MCPServerResponse])
 def get_all(
     skip: int = 0,
@@ -89,7 +97,9 @@ async def update(
     mcp_server_id: int,
     data: MCPServerUpdate,
     service: MCPServerService = Depends(get_server_service),
+    ctx=Depends(require_project),
 ):
+    _assert_server_manageable(ctx, service.get_by_id(mcp_server_id))
     server = service.update(mcp_server_id, data)
 
     if server.server_type == "stdio":
@@ -108,8 +118,10 @@ async def update(
 async def delete(
     mcp_server_id: int,
     service: MCPServerService = Depends(get_server_service),
+    ctx=Depends(require_project),
 ):
     server = service.get_by_id(mcp_server_id)
+    _assert_server_manageable(ctx, server)
 
     if server.server_type == "stdio":
         await stdio_process_manager.stop_server(name=server.slug)
@@ -156,7 +168,10 @@ def upsert_active_auth(
     mcp_server_id: int,
     data: MCPServerAuthUpsert,
     service: MCPServerAuthService = Depends(get_auth_service),
+    ctx=Depends(require_project),
+    srv: MCPServerService = Depends(get_server_service),
 ):
+    _assert_server_manageable(ctx, srv.get_by_id(mcp_server_id))
     return service.upsert_active_for_server(mcp_server_id, data)
 
 
@@ -166,7 +181,10 @@ def upsert_active_auth(
 async def sync_tools(
     mcp_server_id: int,
     service: MCPServerSyncService = Depends(get_sync_service),
+    ctx=Depends(require_project),
+    srv: MCPServerService = Depends(get_server_service),
 ):
+    _assert_server_manageable(ctx, srv.get_by_id(mcp_server_id))
     return await service.sync_server_tools(mcp_server_id)
 
 

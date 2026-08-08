@@ -86,7 +86,8 @@ class WorkflowService:
         )
         return workflow
 
-    def create(self, data: WorkflowCreate):
+    def create(self, data: WorkflowCreate, *, org_id: int | None = None,
+               project_id: str | None = None):
         log.infox(
             "Workflow aanmaken gestart",
             workflow_name=getattr(data, "name", None),
@@ -101,7 +102,7 @@ class WorkflowService:
                 existing_id=getattr(existing, "id", None),
             )
             raise HTTPException(status_code=409, detail="Workflow name already exists")
-        workflow = self.repository.create(data)
+        workflow = self.repository.create(data, org_id=org_id, project_id=project_id)
         log.infox(
             "Workflow aanmaken afgerond",
             workflow_id=getattr(workflow, "id", None),

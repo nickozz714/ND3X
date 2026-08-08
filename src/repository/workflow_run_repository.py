@@ -5,7 +5,7 @@ from typing import Any, Dict, Optional
 
 from sqlalchemy.orm import Session, selectinload
 
-from models.workflow import WorkflowRun, WorkflowOperationRun
+from models.workflow import Workflow, WorkflowRun, WorkflowOperationRun
 
 TERMINAL_RUN_STATUSES = {"success", "failed", "cancelled"}
 WAITING_RUN_STATUSES = {"waiting"}
@@ -35,11 +35,16 @@ class WorkflowRunRepository:
             parent_operation_run_id: int | None = None,
             parent_item_index: int | None = None,
     ) -> WorkflowRun:
+        # Fase 6/7: de run erft org/project van zijn workflow — de executor zet
+        # daarmee de projectcontext (contextvar) voor de hele run.
+        wf = self.db.get(Workflow, workflow_id)
         run = WorkflowRun(
             workflow_id=workflow_id,
             trigger_type=trigger_type,
             status="queued",
             input_payload=input_payload or {},
+            org_id=getattr(wf, "org_id", None),
+            project_id=getattr(wf, "project_id", None),
             created_at=datetime.utcnow(),
             parent_run_id=parent_run_id,
             parent_operation_run_id=parent_operation_run_id,

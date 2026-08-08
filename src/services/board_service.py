@@ -171,5 +171,12 @@ class BoardService:
         """The board_pull selection: top-N of a column by priority, dependency-ready.
 
         This is the 'work the TODO / a subset' primitive — a workflow fans out
-        over the returned items via For-Each."""
-        return self.list_items(status=status, limit=max(0, int(limit)), ready_only=ready_only)
+        over the returned items via For-Each. Binnen een run geldt het bord van
+        het project van die run (contextvar); daarbuiten het org-brede bord."""
+        try:
+            from services.providers.routing_context import routing_project_id
+            pid = routing_project_id()
+        except Exception:  # noqa: BLE001
+            pid = None
+        return self.list_items(status=status, limit=max(0, int(limit)),
+                               ready_only=ready_only, project_id=pid)

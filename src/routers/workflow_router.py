@@ -24,7 +24,8 @@ from services.authz_service import assert_expert_role
 
 log = get_logger(__name__)
 
-router = APIRouter(prefix="/workflows", tags=["workflows"])
+router = APIRouter(prefix="/workflows", tags=["workflows"],
+                   dependencies=[Depends(require_user)])
 
 
 def get_workflow_service(db: Session = Depends(get_db)) -> WorkflowService:
@@ -47,12 +48,24 @@ def list_model_override_issues(db: Session = Depends(get_db)):
 
 
 @router.post("/generate")
-async def generate_workflow_with_ai(body: dict, db: Session = Depends(get_db)):
+async def generate_workflow_with_ai(body: dict, db: Session = Depends(get_db), ctx=Depends(require_project)):
     """Design a workflow from a description using the AI wizard model; creates it
     DISABLED and returns {id, name, steps} to open + review."""
     from services.workflows.workflow_ai import generate_and_create
     try:
-        return await generate_and_create(db, body or {})
+        result = await generate_and_create(db, body or {})
+        # Fase 6/7: stempel de zojuist aangemaakte workflow op het actieve
+        # project — anders is hij in geen enkel project zichtbaar.
+        try:
+            from models.workflow import Workflow as _WF
+            wf = db.get(_WF, int(result.get("id"))) if isinstance(result, dict) and result.get("id") else None
+            if wf is not None and wf.project_id is None:
+                wf.org_id = ctx.org_id
+                wf.project_id = ctx.project_id
+                db.commit()
+        except Exception:  # noqa: BLE001
+            db.rollback()
+        return result
     except RuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -69,14 +82,14 @@ async def improve_workflow_with_ai(workflow_id: int, body: dict, db: Session = D
 
 
 @router.post("", response_model=WorkflowRead)
-def create_workflow(data: WorkflowCreate, service: WorkflowService = Depends(get_workflow_service)):
+def create_workflow(data: WorkflowCreate, service: WorkflowService = Depends(get_workflow_service), ctx=Depends(require_project)):
     log.infox(
         "Workflow aanmaken gestart",
         name=getattr(data, "name", None),
         slug=getattr(data, "slug", None),
         enabled=getattr(data, "enabled", None),
     )
-    result = service.create(data)
+    result = service.create(data, org_id=ctx.org_id, project_id=ctx.project_id)
     log.infox(
         "Workflow aanmaken afgerond",
         workflow_id=getattr(result, "id", None),

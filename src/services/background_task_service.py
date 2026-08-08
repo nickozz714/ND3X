@@ -18,10 +18,18 @@ class BackgroundTaskService:
     def __init__(self, db: Session):
         self.db = db
 
-    def list(self, thread_id: Optional[str] = None, limit: int = 200) -> list[BackgroundTask]:
+    def list(self, thread_id: Optional[str] = None, limit: int = 200,
+             project_id: Optional[str] = None) -> list[BackgroundTask]:
         q = self.db.query(BackgroundTask)
         if thread_id:
             q = q.filter(BackgroundTask.owner_thread == thread_id)
+        elif project_id:
+            # Zonder expliciete thread: alleen taken van threads in het ACTIEVE
+            # project (fase 6/7) — nooit de hele installatie.
+            from models.assistant_thread import AssistantThreadModel
+            q = q.join(AssistantThreadModel,
+                       AssistantThreadModel.id == BackgroundTask.owner_thread)
+            q = q.filter(AssistantThreadModel.project_id == project_id)
         return q.order_by(BackgroundTask.created_at.desc()).limit(max(1, min(limit, 1000))).all()
 
     def get(self, task_id: str) -> Optional[BackgroundTask]:

@@ -63,13 +63,16 @@ class WorkflowRepository:
             .all()
         )
 
-    def create(self, data: WorkflowCreate) -> Workflow:
+    def create(self, data: WorkflowCreate, *, org_id: int | None = None,
+               project_id: str | None = None) -> Workflow:
         workflow = Workflow(
             name=data.name,
             description=data.description,
             input_schema=data.input_schema or {},
             schedule_cron=data.schedule_cron,
             is_enabled=data.is_enabled,
+            org_id=org_id,
+            project_id=project_id,
             created_at=datetime.utcnow(),
             updated_at=datetime.utcnow(),
         )

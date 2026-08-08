@@ -2,13 +2,15 @@ from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
+
+from authentication.dependencies import require_admin_user
 
 from component.config import settings
 from repository.file_log_repository import FileLogRepository
 
 
-router = APIRouter(prefix="/logs", tags=["logs"])
+router = APIRouter(prefix="/logs", dependencies=[Depends(require_admin_user)], tags=["logs"])
 
 
 def _repo() -> FileLogRepository:

@@ -91,6 +91,24 @@ def project_skill_grants(db: Session, project_id: str | None) -> list[str] | Non
     return sorted(set(names) | {r[0] for r in sys_rows})
 
 
+def assert_asset_manageable(ctx, row_project_id: str | None, what: str = "dit onderdeel") -> None:
+    """Centrale schrijf-gate voor org→project-assets (skills, tools, MCP-servers,
+    workflows, …): admins/owners beheren alles; een gewoon lid beheert ALLEEN
+    projecteigen rijen van zijn actieve project. Organisatie-brede rijen
+    (project_id NULL) zijn voor niet-admins onaantastbaar."""
+    from fastapi import HTTPException
+    role_admin = getattr(ctx, "org_role", None) in ("owner", "admin")
+    global_admin = any(str(r).lower() == "admin" for r in (getattr(ctx, "roles", None) or []))
+    if role_admin or global_admin:
+        return
+    if row_project_id is None:
+        raise HTTPException(status_code=403,
+                            detail=f"Alleen admins beheren organisatie-brede {what}")
+    if getattr(ctx, "project_id", None) != row_project_id:
+        raise HTTPException(status_code=403,
+                            detail=f"Deze {what} hoort bij een ander project")
+
+
 def project_foreign_skill_names(db: Session, project_id: str | None) -> list[str]:
     """Namen van PROJECTEIGEN skills van ANDERE projecten — die bestaan buiten
     hun eigen project simpelweg niet en zijn dus overal elders uitgesloten,

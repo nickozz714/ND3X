@@ -12,12 +12,14 @@ from schemas.prompt_variable import (
     PromptVariableRead,
     PromptVariableUpdate,
 )
+from authentication.dependencies import require_admin_user, require_user
 from services.workflows.prompt_variable_service import PromptVariableService
 
 
 log = get_logger(__name__)
 
-router = APIRouter(prefix="/prompt-variables", tags=["prompt-variables"])
+router = APIRouter(prefix="/prompt-variables", tags=["prompt-variables"],
+                   dependencies=[Depends(require_user)])
 
 
 def get_prompt_variable_service(db: Session = Depends(get_db)) -> PromptVariableService:
@@ -25,7 +27,7 @@ def get_prompt_variable_service(db: Session = Depends(get_db)) -> PromptVariable
     return PromptVariableService(db)
 
 
-@router.post("", response_model=PromptVariableRead)
+@router.post("", response_model=PromptVariableRead, dependencies=[Depends(require_admin_user)])
 def create_prompt_variable(
     data: PromptVariableCreate,
     service: PromptVariableService = Depends(get_prompt_variable_service),
@@ -90,7 +92,7 @@ def get_prompt_variable(
     return result
 
 
-@router.put("/{prompt_variable_id}", response_model=PromptVariableRead)
+@router.put("/{prompt_variable_id}", dependencies=[Depends(require_admin_user)], response_model=PromptVariableRead)
 def update_prompt_variable(
     prompt_variable_id: int,
     data: PromptVariableUpdate,
@@ -117,7 +119,7 @@ def update_prompt_variable(
     return result
 
 
-@router.delete("/{prompt_variable_id}")
+@router.delete("/{prompt_variable_id}", dependencies=[Depends(require_admin_user)])
 def delete_prompt_variable(
     prompt_variable_id: int,
     service: PromptVariableService = Depends(get_prompt_variable_service),

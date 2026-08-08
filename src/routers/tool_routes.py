@@ -2,12 +2,12 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from authentication.dependencies import require_admin_user, require_org, require_project
+from authentication.dependencies import require_admin_user, require_org, require_project, require_user
 from db.database import get_db
 from schemas.tool import ToolCreate, ToolResponse, ToolUpdate, ToolWithRelations
 from services.assistants.tool_service import ToolService
 
-router = APIRouter(prefix="/tools", tags=["Tool"])
+router = APIRouter(prefix="/tools", tags=["Tool"], dependencies=[Depends(require_user)])
 
 
 class _EnabledIn(BaseModel):
@@ -98,11 +98,31 @@ def get_with_relations(
     return service.get_with_relations(tool_id)
 
 
+
+
+def _assert_tool_manageable(db: Session, ctx, tool_id: int) -> None:
+    """Schrijf-gate (fase 6/7): admins beheren alles; leden alleen tools van
+    projecteigen servers in hun actieve project."""
+    from fastapi import HTTPException
+    from models.tool import Tool
+    from services.tenancy_service import assert_asset_manageable
+    row = db.get(Tool, tool_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Tool niet gevonden")
+    assert_asset_manageable(ctx, row.project_id, what="tools")
+
 @router.post("", response_model=ToolResponse, status_code=201)
 def create(
     data: ToolCreate,
     service: ToolService = Depends(get_service),
+    ctx=Depends(require_project),
+    db: Session = Depends(get_db),
 ):
+    # Handmatige tool hoort bij zijn server: org-breed alleen voor admins.
+    from models.mcp_server import MCPServer
+    srv = db.get(MCPServer, data.mcp_server_id) if getattr(data, "mcp_server_id", None) else None
+    from services.tenancy_service import assert_asset_manageable
+    assert_asset_manageable(ctx, getattr(srv, "project_id", None), what="tools")
     return service.create(data)
 
 
@@ -111,7 +131,10 @@ def update(
     tool_id: int,
     data: ToolUpdate,
     service: ToolService = Depends(get_service),
+    ctx=Depends(require_project),
+    db: Session = Depends(get_db),
 ):
+    _assert_tool_manageable(db, ctx, tool_id)
     return service.update(tool_id, data)
 
 
@@ -119,7 +142,10 @@ def update(
 def delete(
     tool_id: int,
     service: ToolService = Depends(get_service),
+    ctx=Depends(require_project),
+    db: Session = Depends(get_db),
 ):
+    _assert_tool_manageable(db, ctx, tool_id)
     return service.delete(tool_id)
 
 

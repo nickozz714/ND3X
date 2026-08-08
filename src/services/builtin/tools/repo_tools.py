@@ -49,7 +49,8 @@ async def repo_list(_args: Dict[str, Any]) -> Dict[str, Any]:
     from db.database import SessionLocal
     with SessionLocal() as db:
         svc = _svc(db)
-        return {"status": "success", "repositories": [svc.to_dict(r) for r in svc.list()]}
+        from services.providers.routing_context import routing_project_id
+        return {"status": "success", "repositories": [svc.to_dict(r) for r in svc.list(project_id=routing_project_id())]}
 
 
 @internal_tool_registry.register(
@@ -78,7 +79,9 @@ async def repo_register(args: Dict[str, Any]) -> Dict[str, Any]:
     with SessionLocal() as db:
         svc = _svc(db)
         try:
-            r = svc.register(name=a["name"], remote_url=a["remote_url"],
+            from services.providers.routing_context import routing_project_id
+            r = svc.register(project_id=routing_project_id(),
+                             name=a["name"], remote_url=a["remote_url"],
                              credential_secret=a.get("credential_secret"))
         except (ValueError, KeyError) as exc:
             return {"status": "error", "error": str(exc)}

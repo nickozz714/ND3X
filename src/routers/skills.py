@@ -43,6 +43,19 @@ def list_skills(
     )
 
 
+
+
+def _assert_skill_manageable(db: Session, ctx, skill_id: int) -> None:
+    """Schrijf-gate (fase 6/7): admins beheren alles; leden alleen projecteigen
+    skills van hun actieve project. Org-brede skills zijn voor leden read-only."""
+    from models.skill import Skill
+    from services.tenancy_service import assert_asset_manageable
+    row = db.get(Skill, skill_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Skill niet gevonden")
+    assert_asset_manageable(ctx, row.project_id, what="skills")
+
+
 @router.post("/generate")
 async def generate_skill_with_ai(body: dict, db: Session = Depends(get_db), user=Depends(require_user)):
     """Generate a draft skill from wizard answers using the AI model on the
@@ -135,11 +148,14 @@ def list_skills_with_relations(
     limit: int = 100,
     include_disabled: bool = Query(True),
     db: Session = Depends(get_db),
+    ctx=Depends(require_project),
 ):
     return SkillService(db).get_all_with_relations(
         skip=skip,
         limit=limit,
         include_disabled=include_disabled,
+        org_id=ctx.org_id,
+        project_id=ctx.project_id,
     )
 
 
@@ -206,7 +222,9 @@ def update_skill(
     data: SkillUpdate,
     db: Session = Depends(get_db),
     user=Depends(require_user),
+    ctx=Depends(require_project),
 ):
+    _assert_skill_manageable(db, ctx, skill_id)
     return SkillService(db).update(skill_id, data, user=user)
 
 
@@ -272,7 +290,9 @@ def delete_skill(
     skill_id: int,
     db: Session = Depends(get_db),
     user=Depends(require_user),
+    ctx=Depends(require_project),
 ):
+    _assert_skill_manageable(db, ctx, skill_id)
     return SkillService(db).delete(skill_id, user=user)
 
 
@@ -285,7 +305,10 @@ def bulk_delete_skills(
     body: _BulkDeleteIn,
     db: Session = Depends(get_db),
     user=Depends(require_user),
+    ctx=Depends(require_project),
 ):
+    for sid in body.ids:
+        _assert_skill_manageable(db, ctx, sid)
     """Delete several skills at once. Best-effort per id: protected/missing skills
     are reported as failed without aborting the rest."""
     return SkillService(db).bulk_delete(body.ids, user=user)
@@ -297,7 +320,9 @@ def link_tool_to_skill(
     data: SkillToolLinkRequest,
     db: Session = Depends(get_db),
     user=Depends(require_user),
+    ctx=Depends(require_project),
 ):
+    _assert_skill_manageable(db, ctx, skill_id)
     return SkillService(db).link_tool_to_skill(
         skill_id=skill_id,
         tool_id=data.tool_id,
@@ -311,7 +336,9 @@ def unlink_tool_from_skill(
     tool_id: int,
     db: Session = Depends(get_db),
     user=Depends(require_user),
+    ctx=Depends(require_project),
 ):
+    _assert_skill_manageable(db, ctx, skill_id)
     return SkillService(db).unlink_tool_from_skill(
         skill_id=skill_id,
         tool_id=tool_id,
