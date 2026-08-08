@@ -423,3 +423,47 @@ def test_project_models_subset_drives_routing(env):
                           json={"provider_model_ids": []}).status_code == 200
     assert env.client.put(f"/orgs/projects/{p['id']}/routing",
                           json={"slots": {"chat.planner": m_a.id}}).status_code == 200
+
+
+def test_org_default_outside_project_subset_is_not_used(env):
+    """Harde regel: een org-default (CapabilityAssignment) waarvan het model
+    niet in de projectselectie zit, wordt binnen dat project NIET gebruikt —
+    het slot geldt als niet ingesteld (None). Binnen de selectie erft het
+    slot gewoon; zonder selectie ook."""
+    from datetime import datetime as _dt
+    from models.provider import CapabilityAssignment, Provider, ProviderModel
+    from services.providers.registry_service import ProviderRegistryService
+    from services.providers.routing_context import set_routing_project
+
+    now = _dt.utcnow()
+    prov = Provider(name="p3", provider_type="openai", enabled=True, org_id=env.org.id,
+                    created_at=now, updated_at=now)
+    env.db.add(prov); env.db.commit()
+    m_def = ProviderModel(provider_id=prov.id, model_id="default-model", capability="chat",
+                          enabled=True, created_at=now, updated_at=now)
+    m_alt = ProviderModel(provider_id=prov.id, model_id="alt-model", capability="chat",
+                          enabled=True, created_at=now, updated_at=now)
+    env.db.add_all([m_def, m_alt]); env.db.commit()
+    env.db.add(CapabilityAssignment(slot="chat.hardrule", provider_model_id=m_def.id,
+                                    org_id=env.org.id)); env.db.commit()
+
+    p = env.client.post("/orgs/projects", json={"name": "HardRule"}).json()
+    reg = ProviderRegistryService(env.db)
+
+    # Zonder selectie: het slot erft de org-default.
+    set_routing_project(p["id"])
+    assert reg.resolve_slot("chat.hardrule").model_id == "default-model"
+
+    # Selectie zonder het default-model → het slot is NIET ingesteld (None).
+    env.client.put(f"/orgs/projects/{p['id']}/models",
+                   json={"provider_model_ids": [m_alt.id]})
+    assert reg.resolve_slot("chat.hardrule") is None
+
+    # Default-model in de selectie → erven mag weer.
+    env.client.put(f"/orgs/projects/{p['id']}/models",
+                   json={"provider_model_ids": [m_def.id]})
+    assert reg.resolve_slot("chat.hardrule").model_id == "default-model"
+
+    # Buiten projectcontext blijft de org-default gewoon werken.
+    set_routing_project(None)
+    assert reg.resolve_slot("chat.hardrule").model_id == "default-model"
