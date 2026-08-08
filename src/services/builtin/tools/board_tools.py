@@ -107,6 +107,10 @@ async def board_get(args: Dict[str, Any]) -> Dict[str, Any]:
             "acceptance": {"type": "string", "description": "Done-when criteria."},
             "depends_on": {"type": "array", "items": {"type": "integer"}},
             "labels": {"type": "array", "items": {"type": "string"}},
+            "playground_id": {"type": "string",
+                              "description": "Bind the item to a playground to work it in (Board Runner)."},
+            "worker": {"type": "string",
+                       "description": "Per-item worker override: an LLM model id or 'claude_code'. Omit to use the project's board.worker slot."},
         },
         "required": ["title"],
     },
@@ -130,6 +134,8 @@ async def board_create(args: Dict[str, Any]) -> Dict[str, Any]:
                 depends_on=[int(x) for x in (a.get("depends_on") or [])],
                 labels=[str(x) for x in (a.get("labels") or [])],
                 origin="agent",
+                playground_id=a.get("playground_id") or None,
+                worker=a.get("worker") or None,
             )
             from services.providers.routing_context import routing_project_id
             item = svc.create_item(data, actor="agent", project_id=routing_project_id())
@@ -160,6 +166,10 @@ async def board_create(args: Dict[str, Any]) -> Dict[str, Any]:
             "depends_on": {"type": "array", "items": {"type": "integer"}},
             "labels": {"type": "array", "items": {"type": "string"}},
             "result": {"type": "string", "description": "Outcome summary (set when done)."},
+            "playground_id": {"type": "string",
+                              "description": "Bind/rebind the item to a playground (Board Runner)."},
+            "worker": {"type": "string",
+                       "description": "Per-item worker override: an LLM model id or 'claude_code'."},
         },
         "required": ["id"],
     },

@@ -100,6 +100,8 @@ class BoardService:
             "position": item.position,
             "workflow_run_id": item.workflow_run_id,
             "thread_id": item.thread_id,
+            "playground_id": item.playground_id,
+            "worker": item.worker,
             "ready": self.is_ready(item),
             "created_at": item.created_at.isoformat() if item.created_at else None,
             "updated_at": item.updated_at.isoformat() if item.updated_at else None,
@@ -120,6 +122,8 @@ class BoardService:
             labels=[str(x) for x in (data.labels or [])],
             origin=_validate_enum(data.origin, BOARD_ORIGINS, "origin") or actor,
             updated_by=actor,
+            playground_id=(data.playground_id or None),
+            worker=(data.worker or None),
         )
         self.db.add(item)
         self.db.commit()
@@ -140,7 +144,8 @@ class BoardService:
         if "labels" in fields and fields["labels"] is not None:
             fields["labels"] = [str(x) for x in fields["labels"]]
         for k, v in fields.items():
-            if v is not None or k in ("description", "acceptance", "result"):
+            if v is not None or k in ("description", "acceptance", "result",
+                                      "playground_id", "worker"):
                 setattr(item, k, v)
         item.updated_by = actor
         self.db.commit()

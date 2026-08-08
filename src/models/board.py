@@ -68,6 +68,13 @@ class BoardItem(Base):
     # Optional links back to the run/thread that worked the item.
     workflow_run_id = Column(Integer, nullable=True, index=True)
     thread_id = Column(String(128), nullable=True, index=True)
+    # Board Runner binding: the playground the item is worked IN (so an agent's
+    # work lands in that sandbox and passes the data-egress-guard), and the
+    # per-item worker OVERRIDE — an LLM model id or "claude_code" (the CLI). None
+    # = fall back to the project's `board.worker` routing slot. This is the
+    # routing-slot mechanism at item granularity, not a named-agent catalogue.
+    playground_id = Column(String(128), nullable=True, index=True)
+    worker = Column(String(128), nullable=True)
 
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(

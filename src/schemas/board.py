@@ -17,6 +17,11 @@ class BoardItemCreate(BaseModel):
     depends_on: List[int] = Field(default_factory=list)
     labels: List[str] = Field(default_factory=list)
     origin: str = "user"
+    # Board Runner binding (optional): the playground to work the item in, and a
+    # per-item worker override (LLM model id or "claude_code"). None → the
+    # project's board.worker slot.
+    playground_id: Optional[str] = None
+    worker: Optional[str] = None
 
 
 class BoardItemUpdate(BaseModel):
@@ -29,6 +34,8 @@ class BoardItemUpdate(BaseModel):
     labels: Optional[List[str]] = None
     result: Optional[str] = None
     position: Optional[int] = None
+    playground_id: Optional[str] = None
+    worker: Optional[str] = None
 
 
 class BoardItemRead(BaseModel):
@@ -46,6 +53,8 @@ class BoardItemRead(BaseModel):
     position: int
     workflow_run_id: Optional[int] = None
     thread_id: Optional[str] = None
+    playground_id: Optional[str] = None
+    worker: Optional[str] = None
     # True when every dependency is done (or there are none) — the item can be
     # worked. A todo item that isn't ready is effectively blocked.
     ready: bool = True
