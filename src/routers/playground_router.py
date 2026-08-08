@@ -55,6 +55,32 @@ async def list_images(ctx=Depends(require_project), db: Session = Depends(get_db
     return {"presets": IMAGE_PRESETS, "local_images": local, "default_image": default_image()}
 
 
+@router.get("/images/search")
+async def search_registry_images(q: str = Query(..., min_length=2), ctx=Depends(require_project)):
+    """Zoek images in de Docker Hub-registry voor de aanmaak-dialoog (naam,
+    omschrijving, sterren, official-vlag). Best-effort: zonder internet een
+    lege lijst met een nette melding."""
+    import httpx
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            r = await client.get(
+                "https://hub.docker.com/v2/search/repositories/",
+                params={"query": q.strip(), "page_size": 12},
+            )
+            r.raise_for_status()
+            data = r.json()
+        results = [{
+            "name": item.get("repo_name"),
+            "description": (item.get("short_description") or "")[:300],
+            "stars": int(item.get("star_count") or 0),
+            "official": bool(item.get("is_official")),
+            "pulls": item.get("pull_count"),
+        } for item in (data.get("results") or []) if item.get("repo_name")]
+        return {"ok": True, "results": results}
+    except Exception as exc:  # noqa: BLE001 — registry onbereikbaar is geen fout
+        return {"ok": False, "results": [], "error": f"Docker Hub niet bereikbaar: {str(exc)[:200]}"}
+
+
 @router.post("")
 async def create_playground(payload: Dict[str, Any], ctx=Depends(require_project), db: Session = Depends(get_db)):
     return await _service(db).create(
