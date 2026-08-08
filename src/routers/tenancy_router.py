@@ -559,15 +559,27 @@ class ProjectModelsIn(BaseModel):
 @router.put("/projects/{project_id}/models")
 def set_project_models(project_id: str, body: ProjectModelsIn, ctx=Depends(require_org), db: Session = Depends(get_db)):
     """Vervang de aangezette modellen van dit project. Lege lijst = alles wissen
-    → het project erft weer de volledige org-set (default-open)."""
-    from models.tenancy import ProjectModel
+    → het project erft weer de volledige org-set (default-open). De selectie
+    zet DOOR in de routing: slot-overrides die buiten de nieuwe subset vallen
+    worden opgeruimd (dat slot erft dan weer de organisatie) en teruggemeld."""
+    from models.tenancy import ProjectModel, ProjectRouting
     _require_org_admin(ctx)
     _project_in_org(db, ctx, project_id)
+    subset = {int(m) for m in (body.provider_model_ids or [])}
     db.query(ProjectModel).filter(ProjectModel.project_id == project_id).delete()
-    for mid in set(body.provider_model_ids or []):
-        db.add(ProjectModel(project_id=project_id, provider_model_id=int(mid)))
+    for mid in subset:
+        db.add(ProjectModel(project_id=project_id, provider_model_id=mid))
+    reset_slots: list[str] = []
+    if subset:
+        for r in (db.query(ProjectRouting)
+                  .filter(ProjectRouting.project_id == project_id).all()):
+            if int(r.provider_model_id) not in subset:
+                reset_slots.append(r.slot)
+                db.delete(r)
     db.commit()
-    return project_models(project_id, ctx, db)
+    out = project_models(project_id, ctx, db)
+    out["reset_routing_slots"] = sorted(reset_slots)
+    return out
 
 
 # ── project routing (slot-overrides; door projectleden instelbaar) ───────────
@@ -600,9 +612,13 @@ def set_project_routing(project_id: str, body: ProjectRoutingIn, ctx=Depends(req
     """Zet/verwijder slot-overrides (null = override weg → erft org). Alleen de
     meegegeven slots worden geraakt."""
     from models.provider import ProviderModel as _PM
-    from models.tenancy import ProjectRouting
+    from models.tenancy import ProjectModel, ProjectRouting
     _project_in_org(db, ctx, project_id)
     _require_project_member_or_admin(db, ctx, project_id)
+    # De org bepaalt het aanbod; het project kan dat tot een subset beperken.
+    # Een override MOET binnen die subset vallen (geen rijen = alles mag).
+    subset = {int(r.provider_model_id) for r in
+              db.query(ProjectModel).filter(ProjectModel.project_id == project_id).all()}
     for slot, model_pk in (body.slots or {}).items():
         slot = (slot or "").strip()
         if not slot:
@@ -616,6 +632,10 @@ def set_project_routing(project_id: str, body: ProjectRoutingIn, ctx=Depends(req
             continue
         if db.get(_PM, int(model_pk)) is None:
             raise HTTPException(status_code=404, detail=f"Model {model_pk} bestaat niet")
+        if subset and int(model_pk) not in subset:
+            raise HTTPException(
+                status_code=400,
+                detail="Model staat niet aan voor dit project — zet het eerst aan bij de projectmodellen")
         if existing:
             existing.provider_model_id = int(model_pk)
         else:

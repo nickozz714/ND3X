@@ -375,3 +375,51 @@ def test_project_routing_override_wins_and_member_can_set(env):
     assert reg.resolve_slot("chat.planner").model_id == "gpt-5.5"
     set_routing_project(None)
     assert routing_project_id() is None
+
+
+def test_project_models_subset_drives_routing(env):
+    """De projectselectie van modellen zet DOOR in de routing: een override
+    buiten de subset wordt geweigerd, en het inperken van de subset ruimt
+    bestaande overrides op (dat slot erft weer de organisatie)."""
+    from datetime import datetime as _dt
+    from models.provider import Provider, ProviderModel
+    from models.tenancy import ProjectRouting
+
+    now = _dt.utcnow()
+    prov = Provider(name="p2", provider_type="openai", enabled=True, org_id=env.org.id,
+                    created_at=now, updated_at=now)
+    env.db.add(prov); env.db.commit()
+    m_a = ProviderModel(provider_id=prov.id, model_id="model-a", capability="chat",
+                        enabled=True, created_at=now, updated_at=now)
+    m_b = ProviderModel(provider_id=prov.id, model_id="model-b", capability="chat",
+                        enabled=True, created_at=now, updated_at=now)
+    env.db.add_all([m_a, m_b]); env.db.commit()
+
+    p = env.client.post("/orgs/projects", json={"name": "Subset"}).json()
+
+    # Subset = alleen model-a → override op model-b wordt geweigerd.
+    r = env.client.put(f"/orgs/projects/{p['id']}/models",
+                       json={"provider_model_ids": [m_a.id]})
+    assert r.status_code == 200
+    r = env.client.put(f"/orgs/projects/{p['id']}/routing",
+                       json={"slots": {"chat.planner": m_b.id}})
+    assert r.status_code == 400
+    r = env.client.put(f"/orgs/projects/{p['id']}/routing",
+                       json={"slots": {"chat.planner": m_a.id}})
+    assert r.status_code == 200
+
+    # Subset wisselt naar alleen model-b → de override op model-a wordt
+    # opgeruimd en teruggemeld; het slot erft daarna weer de organisatie.
+    r = env.client.put(f"/orgs/projects/{p['id']}/models",
+                       json={"provider_model_ids": [m_b.id]})
+    assert r.status_code == 200
+    assert r.json()["reset_routing_slots"] == ["chat.planner"]
+    assert env.client.get(f"/orgs/projects/{p['id']}/routing").json()["slots"] == {}
+    assert env.db.query(ProjectRouting).filter_by(project_id=p["id"]).count() == 0
+
+    # Lege subset = alles wissen → het project erft weer de volledige org-set
+    # en elke org-model-override mag weer.
+    assert env.client.put(f"/orgs/projects/{p['id']}/models",
+                          json={"provider_model_ids": []}).status_code == 200
+    assert env.client.put(f"/orgs/projects/{p['id']}/routing",
+                          json={"slots": {"chat.planner": m_a.id}}).status_code == 200
