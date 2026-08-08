@@ -207,3 +207,48 @@ Bekende beperking / geplande uitbreiding:
   geplande uitbreiding; host-scratch zonder klantdata is tot die tijd
   acceptabel. Wat blijft gelden: alles wat via system__shell_exec loopt draait
   in de container en gaat door de data-guard.
+
+## Ontwerp: veilige Claude Code CLI in een gekoppeld gesprek (nog te bouwen)
+
+Doel (Nick): de CLI mag draaien in een playground-gebonden chat, maar mag GEEN
+klantdata ongefilterd naar de LLM sturen. De CLI praat rechtstreeks met
+Anthropic, dus de ND3X data-egress-guard zit daar NIET automatisch tussen — de
+guard beschermt alleen wat via ND3X-tools terugkomt.
+
+**Dreiging (scherp):** de CLI draait als host-subprocess. Als hij z'n EIGEN
+Bash/Read gebruikt en de host heeft Azure-/data-creds, dan kan hij OneLake-
+klantdata lezen en direct naar de LLM sturen — buiten de guard om. Het gevaar
+is dus niet "de host" maar "de CLI met een eigen I/O-pad naar creds".
+
+**Ontworpen oplossing — uitgekleed toolpad:**
+1. De CLI mag UITSLUITEND `mcp__nd3x`-tools; z'n native tools (Bash, Read,
+   Glob, Grep, Edit, Write, NotebookEdit, WebSearch, WebFetch) staan HARD uit.
+   Zo heeft hij geen eigen I/O-pad — elke lees/uitvoer loopt via ND3X en dus
+   door de data-guard. Mechanisme: `--allowedTools mcp__nd3x` +
+   `--disallowedTools <native>` + `--permission-mode bypassPermissions` (zodat
+   toegestane ND3X-tools nooit een prompt opwerpen → geen hang; geweigerde
+   tools worden geweigerd, niet bevraagd).
+2. De playground-binding reist mee door de MCP-gateway-brug: gateway-env
+   `ND3X_GATEWAY_PLAYGROUND` → HTTP-body naar `/api/internal/mcp/execute` →
+   `set_active_playground` in die request, zodat `system__shell_exec` in de
+   container draait én door de data-guard gaat.
+
+**Ontbrekende keystone (waarom het nog niet af is):** de MCP-gateway exposeert
+op dit moment ALLEEN DB-tools (`ToolRepository`), NIET de statische builtins
+zoals `system__shell_exec`. Een uitgeklede CLI kan dus de container-shell
+helemaal niet bereiken — hij kan alleen ND3X DB-tools aanroepen (die niet in
+/workspace werken). Vóór dit werkt moet de guarded container-shell als
+gateway-tool worden aangeboden (naam-gebaseerde execute-route erbij, want
+execute_tool werkt nu op DB-tool-id's).
+
+**Verificatie-eis (veiligheidskritisch):** de aanname dat
+`--allowedTools`/`--disallowedTools`/`bypassPermissions` de native tools ÉCHT
+hard blokkeren (geen ongefilterd pad) moet getest worden tegen de
+geïnstalleerde Claude Code CLI vóór we dit als data-grens vertrouwen. Tot dan
+geldt: liever de CLI in een gebonden gesprek weigeren dan een stil lek.
+
+**Interim (nu van kracht):** system__shell_exec (normale ND3X-loop) draait in
+de container + door de guard; de CLI draait op de host met z'n eigen tools
+(host-scratch zonder klantdata is akkoord). Wie klantdata-veilig wil werken in
+een playground gebruikt een niet-CLI planner-model, zodat de guard tussen de
+container-output en de LLM zit.
