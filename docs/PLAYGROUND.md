@@ -260,7 +260,15 @@ is dus niet "de host" maar "de CLI met een eigen I/O-pad naar creds".
 is NIET nodig. Geregressietest in `tests/test_playground_cli_isolation.py`
 (native tools geweigerd, gateway draagt de playground-binding mee).
 
-**Blijft gelden:** een niet-gekoppelde CLI-chat krijgt GEEN `system__shell_exec`
-(de gateway exposeert die alleen bij `ND3X_GATEWAY_PLAYGROUND`); host-scratch
-zonder klantdata is akkoord (PDF/Transfer-runtimes draaien sowieso buiten de
-playground, git in elke container).
+**Normale (niet-gekoppelde) CLI-chat — beslissing Nick: ALTIJD uitgekleed.**
+`nd3x_only=True` staat onvoorwaardelijk aan, ook zonder playground. Een normale
+CLI-chat heeft dus ALLEEN `mcp__nd3x`-tools (Fabric, board, skills, MCP-servers)
+— geen native Bash/Read/Edit/Write/Glob/Grep/web en GEEN `system__shell_exec`
+(die exposeert de gateway alleen bij `ND3X_GATEWAY_PLAYGROUND`). Rationale: in
+een normale chat is er geen playground-sandbox en dus geen data-guard tussen
+host-output en de LLM; met native tools zou de CLI host-creds kunnen lezen en
+klantdata rechtstreeks naar Anthropic sturen — buiten elke guard om.
+
+**Gevolg (bewust):** code-changes / shell / web via de Claude Code CLI kunnen
+ALLEEN in een gekoppelde playground (guarded `system__shell_exec`). PDF/Transfer-
+runtimes draaien sowieso buiten de playground; git in elke container.
