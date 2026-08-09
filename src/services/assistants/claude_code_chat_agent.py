@@ -223,7 +223,11 @@ class ClaudeCodeChatAgent(CliAgentRunner):
                 "gebruikt te worden — ze draaien met een andere identiteit en buiten "
                 "de data-egress-guard. Ontbreekt een Azure-sessie in de container, "
                 "meld dat dan (het profiel moet eerst naar deze playground gesynct "
-                "worden) in plaats van naar een host-tool te grijpen."
+                "worden) in plaats van naar een host-tool te grijpen.\n"
+                "Schrijf blijvende output (resultaten, gegenereerde bestanden, "
+                "downloads die je wilt bewaren) naar /workspace — dat is het "
+                "persistente volume dat een herstart overleeft. Gebruik /tmp alleen "
+                "voor wegwerp-tussenbestanden; die zijn na een herstart weg."
             )
         # Since every skill's tools are now reachable, surface every enabled domain
         # skill (catalog + file roots + how-to), not just a pre-selected subset.
