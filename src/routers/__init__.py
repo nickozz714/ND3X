@@ -38,6 +38,7 @@ from .tenancy_router import router as tenancy_routes
 from .background_task_router import router as background_task_routes
 from .repository_router import router as repository_routes
 from .internal_mcp_router import router as internal_mcp_routes
+from .azure_profile_router import router as azure_profile_routes
 
 all_routers = [
     tenancy_routes,
@@ -80,4 +81,5 @@ all_routers = [
     background_task_routes,
     repository_routes,
     internal_mcp_routes,
+    azure_profile_routes,
 ]
