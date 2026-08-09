@@ -106,6 +106,16 @@ async def get_playground(playground_id: str, ctx=Depends(require_project), db: S
     return await _service(db).detail(playground_id, project_id=_project_of(ctx))
 
 
+@router.patch("/{playground_id}")
+async def update_playground(playground_id: str, payload: Dict[str, Any], ctx=Depends(require_project), db: Session = Depends(get_db)):
+    """Guard-vlaggen bijwerken op een (ook lopende) playground: data_guard / llm_guard."""
+    return await _service(db).update_settings(
+        playground_id, project_id=_project_of(ctx),
+        data_guard=payload.get("data_guard") if "data_guard" in payload else None,
+        llm_guard=payload.get("llm_guard") if "llm_guard" in payload else None,
+    )
+
+
 @router.post("/{playground_id}/start")
 async def start_playground(playground_id: str, ctx=Depends(require_project), db: Session = Depends(get_db)):
     return await _service(db).start(playground_id, project_id=_project_of(ctx))

@@ -259,6 +259,26 @@ class PlaygroundService:
         self.db.commit()
         return self._to_dict(p)
 
+    async def update_settings(self, playground_id: str, *, project_id: Optional[str] = None,
+                              data_guard: Optional[bool] = None,
+                              llm_guard: Optional[bool] = None) -> Dict[str, Any]:
+        """Wijzig de guard-vlaggen op een (ook lopende) playground. Zet llm_guard
+        aan, dan wordt het lokale guard-model best-effort geregeld."""
+        p = self.get(playground_id, project_id=project_id)
+        if data_guard is not None:
+            p.data_guard = bool(data_guard)
+        if llm_guard is not None:
+            p.llm_guard = bool(llm_guard)
+        p.updated_at = _now_iso()
+        self.db.commit()
+        if llm_guard:
+            try:
+                from services.playground.data_guard_llm import ensure_guard_model
+                await ensure_guard_model()
+            except Exception as exc:  # noqa: BLE001 — nooit de update laten falen
+                log.warningx("Guard-model ensure overgeslagen (update)", error=str(exc)[:200])
+        return self._to_dict(p)
+
     async def stop(self, playground_id: str, *, project_id: Optional[str] = None) -> Dict[str, Any]:
         p = self.get(playground_id, project_id=project_id)
         if p.container_id and p.status == "running":

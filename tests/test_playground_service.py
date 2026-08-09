@@ -154,6 +154,21 @@ def test_create_skips_provisioning_without_network(db):
     assert [c for c in rt.calls if c[0] == "exec"] == []
 
 
+def test_update_settings_toggles_guards_on_running_playground(db):
+    """De guard-vlaggen zijn ook op een lopende playground te wijzigen."""
+    _project(db)
+    svc = _svc(db, FakeRuntime())
+    pg = asyncio.run(svc.create(project_id="p1", name="S", org_id=1, created_by=1,
+                               allow_network=False))
+    assert pg["data_guard"] is True and pg["llm_guard"] is True
+    out = asyncio.run(svc.update_settings(pg["id"], project_id="p1",
+                                          data_guard=False, llm_guard=False))
+    assert out["data_guard"] is False and out["llm_guard"] is False
+    # Alleen llm_guard weer aan (data_guard blijft uit want None = ongewijzigd).
+    out2 = asyncio.run(svc.update_settings(pg["id"], project_id="p1", llm_guard=True))
+    assert out2["llm_guard"] is True and out2["data_guard"] is False
+
+
 def test_create_records_error_and_daemon_guard(db):
     _project(db)
     out = asyncio.run(_svc(db, FakeRuntime(fail_run=True)).create(
