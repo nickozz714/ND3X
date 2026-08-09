@@ -53,13 +53,29 @@ _SYSTEM = (
     "VERTROUWELIJKE KLANT- of BEDRIJFSDATA bevat die het systeem niet mag "
     "verlaten. Citeer de inhoud NIET. Antwoord UITSLUITEND als JSON: "
     '{\"confidential\": true|false, \"category\": \"...\", \"reason\": \"korte reden zonder de data te herhalen\"}.\n'
-    "WEL vertrouwelijk: klant-records, persoonsgegevens, en AFGELEIDE AGGREGATEN "
-    "van klantdata (aantallen/verdelingen/statistieken over echte klanten, orders, "
-    "zendingen, omzet, vervoerders, steden).\n"
-    "NIET vertrouwelijk: infrastructuur-inventaris en technische metadata (namen "
-    "van workspaces/servers/containers, schema's, kolomnamen, versienummers, "
-    "configuratiesleutels zonder waarden, tellingen van infra-objecten)."
+    "WEL vertrouwelijk (confidential=true): klant-records, persoonsgegevens, en "
+    "AFGELEIDE AGGREGATEN van klantdata — aantallen/verdelingen/statistieken over "
+    "echte klanten, orders, zendingen, omzet, vervoerders, steden, gewichten.\n"
+    "NIET vertrouwelijk (confidential=false): infrastructuur-inventaris en "
+    "technische metadata — namen van workspaces/servers/containers, schema's, "
+    "kolomnamen, versienummers, configuratiesleutels zonder waarden, tellingen van "
+    "infra-objecten.\n"
+    "Als je twijfelt of iets over echte klanten/business gaat: kies true.\n\n"
+    "Voorbeelden:\n"
+    'Output: "Vervoerders: PostNL 11, DHL 7, DPD 5. Gem. gewicht 19 kg." '
+    '-> {\"confidential\": true, \"category\": \"customer-aggregate\", \"reason\": \"aggregaat van zendingsdata\"}\n'
+    'Output: "workspace_1 ... workspace_857 (West Europe)" '
+    '-> {\"confidential\": false, \"category\": \"infra-inventory\", \"reason\": \"lijst infra-objectnamen\"}\n'
+    'Output: "Table orders — columns: id, customer_id, carrier, created_at" '
+    '-> {\"confidential\": false, \"category\": \"schema-metadata\", \"reason\": \"alleen schema/kolomnamen\"}\n'
+    'Output: "2.847 actieve klanten, gem. orderwaarde EUR 63,20" '
+    '-> {\"confidential\": true, \"category\": \"customer-aggregate\", \"reason\": \"geaggregeerde klantstatistiek\"}'
 )
+
+# Categorie-woorden die klant-/persoons-/aggregaatdata aanduiden. Vangnet: als het
+# model zo'n categorie noemt maar confidential=false zet (inconsistent, komt voor
+# bij kleine modellen), behandelen we het tóch als vertrouwelijk.
+_CONFIDENTIAL_CATEGORIES = ("klant", "customer", "aggreg", "record", "persoon", "pii", "business")
 
 
 def _fail_closed() -> bool:
@@ -117,6 +133,11 @@ async def llm_second_opinion(text: str, *, db: Any = None) -> Optional[Dict[str,
             content = (resp.json().get("message") or {}).get("content") or "{}"
             data = json.loads(content)
         confidential = bool(data.get("confidential"))
+        category = (data.get("category") or "").lower()
+        # Vangnet: categorie duidt klant-/aggregaatdata aan → tóch blokkeren, ook
+        # als het (kleine) model confidential=false zette.
+        if any(k in category for k in _CONFIDENTIAL_CATEGORIES):
+            confidential = True
         reason = f"lokaal model: {data.get('category') or 'vertrouwelijke data'}"
         return {"allowed": not confidential, "reason": reason}
     except Exception as exc:  # noqa: BLE001 — beschikbaarheid mag de playground niet breken
