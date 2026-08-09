@@ -210,17 +210,46 @@ class ProviderRegistryService:
         from services.providers.execution_mode import is_cli_agent_type
         return "agent" if is_cli_agent_type(provider_type) else "model"
 
-    def list_assignments(self) -> List[CapabilityAssignmentRead]:
+    def list_assignments(self, project_id: Optional[str] = None) -> List[CapabilityAssignmentRead]:
+        """Routing per slot, for the UI/badge. With ``project_id`` the PROJECT
+        routing (project_routing) is overlaid on top of the org assignment so the
+        chat badge shows what actually answers in that project — mirroring
+        ``resolve_slot``. Chat slots are pure project choices: without a project
+        override a chat slot reads as UNSET (there is no org default for chat),
+        while infra slots (embeddings/tts/…) keep inheriting the org assignment."""
+        from services.providers.capability_router import CHAT_SLOTS
+        overrides: dict = {}
+        if project_id:
+            try:
+                from models.tenancy import ProjectRouting
+                for r in (self.db.query(ProjectRouting)
+                          .filter(ProjectRouting.project_id == project_id).all()):
+                    overrides[r.slot] = r.provider_model_id
+            except Exception:  # noqa: BLE001 — routing mag nooit de badge breken
+                overrides = {}
+
+        # Union of org-assigned slots and any project-overridden slots.
+        org = {a.slot: a.provider_model_id
+               for a in self.db.query(CapabilityAssignment).all()}
+        slots = sorted(set(org) | set(overrides))
+
         out: List[CapabilityAssignmentRead] = []
-        for a in self.db.query(CapabilityAssignment).order_by(CapabilityAssignment.slot).all():
-            pm = a.provider_model
+        for slot in slots:
+            if project_id and slot in overrides:
+                pmid = overrides[slot]
+            elif project_id and slot in CHAT_SLOTS:
+                # No project override for a chat slot → unset (no org default).
+                pmid = None
+            else:
+                pmid = org.get(slot)
+            pm = self.db.get(ProviderModel, pmid) if pmid else None
             ptype = (pm.provider.provider_type if pm and pm.provider else None)
             out.append(CapabilityAssignmentRead(
-                slot=a.slot,
-                provider_model_id=a.provider_model_id,
+                slot=slot,
+                provider_model_id=pmid,
                 provider_type=ptype,
                 model_id=(pm.model_id if pm else None),
-                execution_mode=self._execution_mode(ptype, a.provider_model_id is not None),
+                execution_mode=self._execution_mode(ptype, pmid is not None),
             ))
         return out
 

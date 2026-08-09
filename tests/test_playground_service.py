@@ -121,6 +121,30 @@ def test_create_provisions_volume_clone_and_container(db):
     assert svc.list_for_project("ander") == []
 
 
+def test_create_provisions_git_and_az_when_networked(db):
+    """Elke playground mét netwerk krijgt standaard git + de Azure CLI (best-effort)."""
+    _project(db)
+    rt = FakeRuntime()
+    svc = _svc(db, rt)
+    out = asyncio.run(svc.create(
+        project_id="p1", name="Sandbox", org_id=1, created_by=1, allow_network=True))
+    assert out["status"] == "running"
+    # Na 'run' volgen twee provisioning-exec's (git, az).
+    execs = [c for c in rt.calls if c[0] == "exec"]
+    assert len(execs) == 2
+    scripts = " ".join(c[2][2] for c in execs)  # sh -c <script>
+    assert "git" in scripts and "InstallAzureCLIDeb" in scripts
+
+
+def test_create_skips_provisioning_without_network(db):
+    """Zonder netwerk geen provisioning (kan toch niets installeren)."""
+    _project(db)
+    rt = FakeRuntime()
+    svc = _svc(db, rt)
+    asyncio.run(svc.create(project_id="p1", name="S", org_id=1, created_by=1, allow_network=False))
+    assert [c for c in rt.calls if c[0] == "exec"] == []
+
+
 def test_create_records_error_and_daemon_guard(db):
     _project(db)
     out = asyncio.run(_svc(db, FakeRuntime(fail_run=True)).create(
@@ -161,7 +185,8 @@ def test_exec_requires_running_and_touches(db):
     rt = FakeRuntime()
     rt.exec_results.append({"exit_code": 0, "output": "hallo", "truncated": False})
     svc = _svc(db, rt)
-    pg = asyncio.run(svc.create(project_id="p1", name="S", org_id=1, created_by=1))
+    # allow_network=False → geen base-tool-provisioning die de exec-FIFO opsnoept.
+    pg = asyncio.run(svc.create(project_id="p1", name="S", org_id=1, created_by=1, allow_network=False))
 
     res = asyncio.run(svc.exec_command(pg["id"], "echo hallo", project_id="p1"))
     assert res["output"] == "hallo"

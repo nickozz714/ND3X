@@ -36,19 +36,22 @@ def default_image() -> str:
 # Omgevings-presets met ROLLING tags: geen versienummers, dus een pull bij
 # aanmaken levert altijd de nieuwste release van het ecosysteem. "Aangepast"
 # blijft mogelijk via een vrij image-veld; lokale images worden apart getoond.
+# Elke playground krijgt bij het aanmaken standaard git + de Azure CLI
+# geprovisioneerd (zie _provision_base_tools), dus de omschrijvingen noemen die
+# als altijd-aanwezig.
 IMAGE_PRESETS: List[Dict[str, str]] = [
     {"key": "python", "label": "Python (nieuwste 3.x)", "image": "python:3-bookworm",
-     "description": "Python + pip + git — algemeen ontwikkelwerk, data en scripts."},
+     "description": "Python + pip — algemeen ontwikkelwerk, data en scripts. git + Azure CLI standaard."},
     {"key": "node", "label": "Node.js (LTS)", "image": "node:lts-bookworm",
-     "description": "Node + npm + git — front-end en JavaScript/TypeScript-projecten."},
+     "description": "Node + npm — front-end en JavaScript/TypeScript-projecten. git + Azure CLI standaard."},
     {"key": "java", "label": "Java (Temurin, nieuwste)", "image": "eclipse-temurin:latest",
-     "description": "OpenJDK (Eclipse Temurin) — Java/JVM-projecten."},
+     "description": "OpenJDK (Eclipse Temurin) — Java/JVM-projecten. git + Azure CLI standaard."},
     {"key": "fabric", "label": "Fabric / Azure (Python)", "image": "python:3-bookworm",
-     "description": "Python-basis voor Fabric/OneLake-werk: laat de agent azure-identity, "
-                    "azure-storage-file-datalake e.d. installeren; API's/MCP-servers draaien "
-                    "geïsoleerd via de poort-instellingen."},
+     "description": "Python-basis voor Fabric/OneLake-werk met git + Azure CLI standaard; laat de "
+                    "agent azure-identity, azure-storage-file-datalake e.d. installeren; API's/MCP-servers "
+                    "draaien geïsoleerd via de poort-instellingen."},
     {"key": "debian", "label": "Kaal Debian (stable)", "image": "debian:stable-slim",
-     "description": "Minimale basis zonder toolchain."},
+     "description": "Minimale basis; git + Azure CLI worden standaard geprovisioneerd."},
 ]
 
 
@@ -122,6 +125,38 @@ class PlaygroundService:
         await self.runtime.run_ephemeral(
             image=p.image, volume=p.volume_name, cmd=cmd, env=env)
 
+    async def _provision_base_tools(self, container_id: str) -> None:
+        """Zorg dat elke playground standaard git + de Azure CLI heeft (net als
+        een dev-werkstation). Best-effort: elke stap faalt stil (gelogd) zodat een
+        offline/andere-distro-image de playground niet laat mislukken. Idempotent
+        — al aanwezige tools worden overgeslagen. Debian/Ubuntu-basis (alle
+        presets); daarbuiten worden de apt-stappen simpelweg no-ops."""
+        # git eerst (snel, en de publish-flow leunt erop).
+        steps = [
+            ("git", "command -v git >/dev/null 2>&1 || "
+                    "(apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git)"),
+        ]
+        if bool(getattr(settings, "PLAYGROUND_PROVISION_AZ", True)):
+            # Officiële Microsoft-installer (Debian/Ubuntu). Zwaarder, daarom apart
+            # geschakeld; curl wordt meegenomen als het ontbreekt.
+            steps.append((
+                "az",
+                "command -v az >/dev/null 2>&1 || ("
+                "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl ca-certificates && "
+                "curl -sL https://aka.ms/InstallAzureCLIDeb | bash)"))
+        for tool, script in steps:
+            try:
+                res = await self.runtime.exec(
+                    container_id, ["sh", "-c", script], timeout=600)
+                if res.get("exit_code") == 0:
+                    log.infox("Playground-provisioning ok", tool=tool, container=container_id[:12])
+                else:
+                    log.warningx("Playground-provisioning niet gelukt (overgeslagen)",
+                                 tool=tool, exit_code=res.get("exit_code"),
+                                 output=(res.get("output") or "")[-300:])
+            except Exception as exc:  # noqa: BLE001 — nooit de create laten falen
+                log.warningx("Playground-provisioning fout (overgeslagen)", tool=tool, error=str(exc))
+
     async def create(
         self,
         *,
@@ -190,6 +225,10 @@ class PlaygroundService:
             )
             p.container_id = container_id
             p.status = "running"
+            # Standaard-gereedschap in elke playground: git + Azure CLI. Best-
+            # effort — een provisioning-hik mag de playground niet laten falen.
+            if p.allow_network:
+                await self._provision_base_tools(container_id)
         except Exception as exc:  # noqa: BLE001 — record the failure on the row
             p.status = "error"
             p.error = str(exc)[:2000]

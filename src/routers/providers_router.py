@@ -192,8 +192,17 @@ def get_model_eval(run_id: str, user=Depends(require_user)):
 
 # ── Capability assignments ───────────────────────────────────────────────────
 @router.get("/assignments", response_model=List[CapabilityAssignmentRead])
-def list_assignments(db: Session = Depends(get_db), user=Depends(require_user)):
-    return _svc(db).list_assignments()
+def list_assignments(request: Request, db: Session = Depends(get_db), user=Depends(require_user)):
+    # Project-aware: overlay the active project's routing (project_routing) on top
+    # of the org assignments so the chat badge shows what actually answers in this
+    # project. Without a project context we fall back to the org-level view.
+    project_id = None
+    try:
+        from authentication.dependencies import require_project
+        project_id = getattr(require_project(request, db), "project_id", None)
+    except Exception:  # noqa: BLE001 — no project context → org-level view
+        project_id = None
+    return _svc(db).list_assignments(project_id=project_id)
 
 
 @router.put("/assignments", response_model=CapabilityAssignmentRead)
