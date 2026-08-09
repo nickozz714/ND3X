@@ -160,8 +160,12 @@ async def ensure_guard_model() -> Dict[str, Any]:
 
     models = await _reachable(url)
     if models is not None:
-        if any(m == model or m.startswith(model + ":") or m.split(":")[0] == model.split(":")[0]
-               for m in models):
+        # Exact tag-match (Ollama pullt niet on-demand bij /api/chat): qwen2.5:1.5b
+        # mag NIET matchen op qwen2.5:7b. Ongetagd == :latest.
+        def _norm(s: str) -> str:
+            return s if ":" in s else s + ":latest"
+        want = _norm(model)
+        if any(_norm(m) == want for m in models):
             return {"status": "ready", "model": model}
         # Ollama draait, model ontbreekt → pull op de achtergrond (kan even duren).
         try:
