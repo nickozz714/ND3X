@@ -80,6 +80,37 @@ def test_gateway_skips_disabled_server(db):
     assert mcp_gateway._list_gateway_tools(db) == []
 
 
+def _server_typed(db, name, server_type):
+    from datetime import datetime
+    srv = mcp_model.MCPServer(
+        name=name, slug=name.lower(), server_type=server_type, base_url="https://x",
+        is_enabled=True, created_at=datetime.utcnow(), updated_at=datetime.utcnow())
+    db.add(srv); db.commit()
+    return srv
+
+
+def test_gateway_playground_bound_hides_external_mcp_tools(db):
+    """In een playground-gebonden run mogen externe host-side MCP-tools (Fabric,
+    stdio/http) NIET aangeboden worden — alleen builtin/interne tools. De
+    container-shell wordt apart (build_server) toegevoegd."""
+    ext = _server_typed(db, "Fabric", "stdio")
+    builtin = _server_typed(db, "ND3X Builtins", "builtin")
+    _tool(db, ext, "onelake_list_workspaces")
+    _tool(db, ext, "core_search-catalog")
+    _tool(db, builtin, "board__create")
+    _tool(db, builtin, "system__shell_exec")  # DB-variant — bij binding weg
+
+    unbound = {t.name for t in mcp_gateway._list_gateway_tools(db)}
+    assert "onelake_list_workspaces" in unbound and "board__create" in unbound
+
+    bound = {t.name for t in mcp_gateway._list_gateway_tools(db, playground_bound=True)}
+    # Externe host-side tools weg, builtin blijft, DB-shell weg (static wint).
+    assert "onelake_list_workspaces" not in bound
+    assert "core_search-catalog" not in bound
+    assert "board__create" in bound
+    assert "system__shell_exec" not in bound
+
+
 def test_tool_schema_normalization():
     assert mcp_gateway._tool_to_schema({"type": "object", "properties": {"a": {}}})["type"] == "object"
     # A bare properties dict is wrapped as an object schema.

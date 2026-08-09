@@ -133,14 +133,24 @@ def _selected_skills_from_env() -> Optional[set]:
     return {s.strip() for s in raw.split(",") if s.strip()}
 
 
-def _list_gateway_tools(db, selected_skills: Optional[set] = None) -> List[Any]:
+def _list_gateway_tools(db, selected_skills: Optional[set] = None,
+                        playground_bound: bool = False) -> List[Any]:
     """Enabled DB tools whose server is enabled, minus the excluded web tools.
     Each becomes one MCP tool that calls back into ToolExecutionService.
 
     ``selected_skills`` scopes skill-linked tools to the turn: a tool linked to
     one or more skills is only exposed when one of those skills was selected
     (None = no filtering — legacy behaviour for callers that don't pass skills).
-    Unlinked tools are always exposed."""
+    Unlinked tools are always exposed.
+
+    ``playground_bound`` — when the run is bound to a playground, EXTERNAL
+    MCP-server tools (server_type http/sse/stdio, e.g. Fabric) are NOT exposed:
+    they run host-side with the HOST identity and their output bypasses the
+    data-egress-guard. In a bound chat all work must run in the container
+    (system__shell_exec, added separately) using the synced Azure profile — so
+    only builtin/internal tools are offered here. Also drops the builtin
+    ``system__shell_exec`` DB tool: the static container-shell in build_server is
+    the authoritative one when bound."""
     from fastmcp.tools.tool import FunctionTool
     from services.mcp.tool_execution_service import ToolExecutionService  # noqa: F401
     from repository.tool_repository import ToolRepository
@@ -161,8 +171,17 @@ def _list_gateway_tools(db, selected_skills: Optional[set] = None) -> List[Any]:
         server = getattr(t, "mcp_server", None)
         if server is not None and not getattr(server, "is_enabled", True):
             continue
+        # Playground-gebonden: geen EXTERNE host-side MCP-tools (Fabric e.d.) —
+        # die draaien met de host-identiteit en buiten de container/guard om.
+        if playground_bound and server is not None \
+                and str(getattr(server, "server_type", "")).lower() in ("http", "sse", "stdio"):
+            continue
         name = (t.name or "").strip()
         if not name or name in _EXCLUDED_TOOL_NAMES:
+            continue
+        # De container-shell wordt bij binding als statische tool aangeboden
+        # (build_server) — de DB-variant hier zou host-side draaien.
+        if playground_bound and name == "system__shell_exec":
             continue
         if selected_skills is not None:
             linked = skill_scoped.get(t.id)
@@ -243,8 +262,9 @@ def build_server():
     _load_models()
     mcp = FastMCP(name="ND3X Gateway")
     selected = _selected_skills_from_env()
+    _pg_bound = bool(os.environ.get("ND3X_GATEWAY_PLAYGROUND"))
     with SessionLocal() as db:
-        tools = _list_gateway_tools(db, selected)
+        tools = _list_gateway_tools(db, selected, playground_bound=_pg_bound)
         for tool in tools:
             mcp.add_tool(tool)
     # Statische builtin: de container-shell. Alleen exposen wanneer de run aan
