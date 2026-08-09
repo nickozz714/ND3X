@@ -191,7 +191,21 @@ class BuiltinMCPClient:
             svc = PlaygroundService(db)
             p = svc.get(playground_id)
             result = await svc.exec_command(playground_id, command, timeout=timeout)
-            guarded = guard_playground_output(result, enabled=bool(getattr(p, "data_guard", True)))
+            guard_on = bool(getattr(p, "data_guard", True))
+            # Laag 1-3 (regels + provenance + record-detectie + taint): harde vloer.
+            guarded = guard_playground_output(
+                result, enabled=guard_on, command=command, playground_id=playground_id)
+            # Spoor B — optionele lokale-model-tweedecheck: alleen als de regels
+            # toestaan (het zekere is al geblokkeerd) én ingeschakeld. Vangt de
+            # subtiele aggregatie-staart die tekstregels niet zien. Lokaal → geen lek.
+            if guard_on and not guarded.get("guarded"):
+                from services.playground.data_guard_llm import llm_second_opinion
+                verdict = await llm_second_opinion(guarded.get("output") or "", db=db)
+                if verdict is not None and not verdict.get("allowed", True):
+                    from services.playground.data_guard import GUARD_MESSAGE
+                    reason = verdict.get("reason") or "lokaal model: vertrouwelijke data"
+                    guarded = {**result, "output": GUARD_MESSAGE.format(reason=reason),
+                               "guarded": True, "guard_reason": reason}
             # Zelfde vorm als de host-executor zodat de agent niets merkt.
             return {
                 "stdout": guarded.get("output") or "",

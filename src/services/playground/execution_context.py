@@ -23,3 +23,24 @@ def reset_active_playground(token: Token) -> None:
 
 def active_playground_id() -> Optional[str]:
     return _active_playground.get()
+
+
+# ── Data-egress session-taint ────────────────────────────────────────────────
+# Zodra een data-plane read (klantdata) in een playground is gedetecteerd, wordt
+# die playground gemarkeerd zodat de data-guard latere — mogelijk geaggregeerde —
+# output uit dezelfde sessie strenger beoordeelt. Proces-globaal: de guard draait
+# in het hoofdproces, alle exec-calls van een sessie delen deze staat.
+_data_plane_tainted: set[str] = set()
+
+
+def mark_data_plane_touched(playground_id: Optional[str]) -> None:
+    if playground_id:
+        _data_plane_tainted.add(str(playground_id))
+
+
+def is_data_plane_tainted(playground_id: Optional[str]) -> bool:
+    return bool(playground_id) and str(playground_id) in _data_plane_tainted
+
+
+def clear_data_plane_taint(playground_id: Optional[str]) -> None:
+    _data_plane_tainted.discard(str(playground_id or ""))
