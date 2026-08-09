@@ -40,8 +40,27 @@ def _model() -> str:
     return (os.getenv("DATA_GUARD_LLM_MODEL") or DEFAULT_GUARD_MODEL).strip()
 
 
+def _in_docker() -> bool:
+    """Draait ND3X zelf in een container? Dan is 'localhost' de container, niet de
+    host waarop Ollama draait."""
+    if os.path.exists("/.dockerenv"):
+        return True
+    try:
+        with open("/proc/1/cgroup", "rt") as f:
+            return any(x in f.read() for x in ("docker", "kubepods", "containerd"))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _url() -> str:
-    return (os.getenv("DATA_GUARD_LLM_URL") or "http://localhost:11434").rstrip("/")
+    """Ollama-endpoint. Default: localhost op een gewone host, maar
+    host.docker.internal wanneer ND3X in een container draait (dan wijst dat naar
+    de host-Ollama). Altijd te overriden met DATA_GUARD_LLM_URL."""
+    env = (os.getenv("DATA_GUARD_LLM_URL") or "").strip()
+    if env:
+        return env.rstrip("/")
+    host = "host.docker.internal" if _in_docker() else "localhost"
+    return f"http://{host}:11434"
 
 
 def _globally_disabled() -> bool:
@@ -88,8 +107,8 @@ def _is_local(url: str) -> bool:
         host = (urlparse(url).hostname or "").strip()
     except Exception:  # noqa: BLE001
         return False
-    if host in ("localhost", ""):
-        return True
+    if host in ("localhost", "host.docker.internal", ""):
+        return True  # host.docker.internal = de host vanuit een container (blijft lokaal)
     try:
         ip = ipaddress.ip_address(host)
         return ip.is_loopback or ip.is_private
@@ -168,6 +187,40 @@ async def _spawn(cmd: str) -> None:
         start_new_session=True)
 
 
+async def guard_model_status() -> Dict[str, Any]:
+    """Pure status-check (geen side-effects) voor de GUI: draait Ollama lokaal en
+    is het guard-model aanwezig? Returns {model, url, local, reachable, ready, state}.
+    state ∈ ready | pulling | unreachable | non_local | disabled."""
+    url, model = _url(), _model()
+    if _globally_disabled():
+        return {"model": model, "url": url, "local": True, "reachable": False,
+                "ready": False, "state": "disabled"}
+    if not _is_local(url):
+        return {"model": model, "url": url, "local": False, "reachable": False,
+                "ready": False, "state": "non_local"}
+    models = await _reachable(url)
+    if models is None:
+        hint = (f"Ollama niet bereikbaar op {url}. "
+                + ("ND3X draait in een container: draai Ollama op de host "
+                   "(bereikbaar via host.docker.internal) of als sidecar-container, "
+                   "en zet zo nodig DATA_GUARD_LLM_URL."
+                   if _in_docker() else
+                   "Start Ollama (`ollama serve`) of installeer het; "
+                   "ND3X probeert dit ook automatisch bij het aanzetten."))
+        return {"model": model, "url": url, "local": True, "reachable": False,
+                "ready": False, "state": "unreachable", "in_docker": _in_docker(),
+                "hint": hint}
+
+    def _norm(s: str) -> str:
+        return s if ":" in s else s + ":latest"
+    want = _norm(model)
+    ready = any(_norm(m) == want for m in models)
+    return {"model": model, "url": url, "local": True, "reachable": True,
+            "ready": ready, "state": "ready" if ready else "pulling",
+            "in_docker": _in_docker(),
+            "hint": None if ready else f"Model {model} wordt opgehaald…"}
+
+
 async def ensure_guard_model() -> Dict[str, Any]:
     """Zorg best-effort dat het lokale guard-model bruikbaar is. Blokkeert niet op
     een model-download: start/installeert Ollama en trapt de pull aan, en keert
@@ -207,6 +260,15 @@ async def ensure_guard_model() -> Dict[str, Any]:
         await _spawn(f"sleep 3 && ollama pull {model}")
         log.infox("Ollama gestart + guard-model pull aangetrapt", model=model)
         return {"status": "starting", "model": model}
+
+    # In een container kunnen we Ollama NIET op de host installeren — dat moet de
+    # operator regelen (host-Ollama via host.docker.internal, of een sidecar).
+    if _in_docker():
+        log.warningx("Ollama onbereikbaar en ND3X draait in een container — "
+                     "installeer Ollama op de host of draai een sidecar; "
+                     "zet zo nodig DATA_GUARD_LLM_URL", url=url)
+        return {"status": "unreachable", "in_docker": True,
+                "reason": "run Ollama on the host (host.docker.internal) or as a sidecar"}
 
     # Binary afwezig → best-effort installeren (platform-aware), daarna serve+pull.
     if sys.platform == "darwin" and shutil.which("brew"):

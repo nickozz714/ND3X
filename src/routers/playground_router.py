@@ -81,6 +81,23 @@ async def search_registry_images(q: str = Query(..., min_length=2), ctx=Depends(
         return {"ok": False, "results": [], "error": f"Docker Hub niet bereikbaar: {str(exc)[:200]}"}
 
 
+@router.get("/guard-model/status")
+async def guard_model_status(ctx=Depends(require_project)):
+    """Live status van het lokale LLM-guard-model: draait Ollama (lokaal) en is het
+    model aanwezig? Geeft de GUI zekerheid i.p.v. 'wordt zo nodig geregeld'."""
+    from services.playground.data_guard_llm import guard_model_status as _st
+    return await _st()
+
+
+@router.post("/guard-model/ensure")
+async def guard_model_ensure(ctx=Depends(require_project)):
+    """Trap de provisioning van het guard-model aan (pull/serve/install best-effort)
+    en geef de daaropvolgende status terug."""
+    from services.playground.data_guard_llm import ensure_guard_model, guard_model_status as _st
+    await ensure_guard_model()
+    return await _st()
+
+
 @router.post("")
 async def create_playground(payload: Dict[str, Any], ctx=Depends(require_project), db: Session = Depends(get_db)):
     return await _service(db).create(
