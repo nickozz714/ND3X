@@ -195,10 +195,11 @@ class BuiltinMCPClient:
             # Laag 1-3 (regels + provenance + record-detectie + taint): harde vloer.
             guarded = guard_playground_output(
                 result, enabled=guard_on, command=command, playground_id=playground_id)
-            # Spoor B — optionele lokale-model-tweedecheck: alleen als de regels
-            # toestaan (het zekere is al geblokkeerd) én ingeschakeld. Vangt de
-            # subtiele aggregatie-staart die tekstregels niet zien. Lokaal → geen lek.
-            if guard_on and not guarded.get("guarded"):
+            # Spoor B — lokale-model-tweedecheck: alleen als de regels toestaan
+            # (het zekere is al geblokkeerd) én deze playground llm_guard aan heeft
+            # (default aan). Vangt de subtiele aggregatie-staart die tekstregels
+            # niet zien. Lokaal → geen lek.
+            if guard_on and bool(getattr(p, "llm_guard", True)) and not guarded.get("guarded"):
                 from services.playground.data_guard_llm import llm_second_opinion
                 verdict = await llm_second_opinion(guarded.get("output") or "", db=db)
                 if verdict is not None and not verdict.get("allowed", True):

@@ -18,15 +18,35 @@ Harde randvoorwaarden:
 """
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import json
 import os
+import shutil
+import sys
 from typing import Any, Dict, Optional
 from urllib.parse import urlparse
 
 from component.logging import get_logger
 
 log = get_logger(__name__)
+
+# Standaard-model (config-overridebaar via DATA_GUARD_LLM_MODEL). Klein + snel +
+# geschikt als strikte ja/nee-classifier; wordt zo nodig automatisch gepulld.
+DEFAULT_GUARD_MODEL = "qwen2.5:1.5b"
+
+
+def _model() -> str:
+    return (os.getenv("DATA_GUARD_LLM_MODEL") or DEFAULT_GUARD_MODEL).strip()
+
+
+def _url() -> str:
+    return (os.getenv("DATA_GUARD_LLM_URL") or "http://localhost:11434").rstrip("/")
+
+
+def _globally_disabled() -> bool:
+    # Nood-uit voor de hele installatie; de per-playground vlag is de normale schakelaar.
+    return (os.getenv("DATA_GUARD_LLM_DISABLED") or "").strip().lower() in ("1", "true", "yes", "on")
 
 _SYSTEM = (
     "Je bent een lokaal data-egress-filter. Beoordeel of de container-output "
@@ -40,10 +60,6 @@ _SYSTEM = (
     "van workspaces/servers/containers, schema's, kolomnamen, versienummers, "
     "configuratiesleutels zonder waarden, tellingen van infra-objecten)."
 )
-
-
-def _enabled() -> bool:
-    return (os.getenv("DATA_GUARD_LLM_ENABLED") or "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def _fail_closed() -> bool:
@@ -74,12 +90,10 @@ def _sample(text: str, head: int = 8000, tail: int = 2000) -> str:
 async def llm_second_opinion(text: str, *, db: Any = None) -> Optional[Dict[str, Any]]:
     """Return {allowed, reason} van het lokale model, of None wanneer de check
     niet draaide (uit, geen model, niet-lokale URL, of fail-open bij timeout)."""
-    if not _enabled() or not (text or "").strip():
+    if _globally_disabled() or not (text or "").strip():
         return None
-    model = (os.getenv("DATA_GUARD_LLM_MODEL") or "").strip()
-    if not model:
-        return None  # geen hardcoded model — zonder config geen check
-    url = (os.getenv("DATA_GUARD_LLM_URL") or "http://localhost:11434").rstrip("/")
+    model = _model()
+    url = _url()
     if not _is_local(url):
         log.warningx("data-guard LLM overgeslagen: niet-lokale URL (lek-risico)", url=url)
         return None
@@ -111,3 +125,77 @@ async def llm_second_opinion(text: str, *, db: Any = None) -> Optional[Dict[str,
             return {"allowed": False, "reason": "data-guard-model niet bereikbaar (fail-closed)"}
         log.warningx("data-guard LLM fout → fail-open (regels blijven de vloer)", error=str(exc)[:200])
         return None
+
+
+# ── Best-effort provisioning van Ollama + het guard-model ────────────────────
+async def _reachable(url: str, timeout: float = 2.0) -> Optional[list]:
+    """Retourneer de lijst modelnamen als Ollama bereikbaar is, anders None."""
+    try:
+        import httpx
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            r = await client.get(f"{url}/api/tags")
+            r.raise_for_status()
+            return [m.get("name", "") for m in (r.json().get("models") or [])]
+    except Exception:  # noqa: BLE001
+        return None
+
+
+async def _spawn(cmd: str) -> None:
+    """Start een commando losgekoppeld (detached) op de achtergrond; wacht niet."""
+    await asyncio.create_subprocess_shell(
+        cmd, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+        start_new_session=True)
+
+
+async def ensure_guard_model() -> Dict[str, Any]:
+    """Zorg best-effort dat het lokale guard-model bruikbaar is. Blokkeert niet op
+    een model-download: start/installeert Ollama en trapt de pull aan, en keert
+    dan terug. Tot het model er is, faalt de check fail-open (de regels blijven).
+    Retourneert een status; werpt nooit."""
+    if _globally_disabled():
+        return {"status": "disabled"}
+    url, model = _url(), _model()
+    if not _is_local(url):
+        return {"status": "skipped", "reason": "non-local URL"}
+
+    models = await _reachable(url)
+    if models is not None:
+        if any(m == model or m.startswith(model + ":") or m.split(":")[0] == model.split(":")[0]
+               for m in models):
+            return {"status": "ready", "model": model}
+        # Ollama draait, model ontbreekt → pull op de achtergrond (kan even duren).
+        try:
+            if shutil.which("ollama"):
+                await _spawn(f"ollama pull {model}")
+            else:
+                import httpx
+                async with httpx.AsyncClient(timeout=5) as c:
+                    await c.post(f"{url}/api/pull", json={"name": model, "stream": False})
+        except Exception as exc:  # noqa: BLE001
+            log.warningx("Guard-model pull-start mislukt", model=model, error=str(exc)[:200])
+        log.infox("Guard-model wordt gepulld (achtergrond)", model=model)
+        return {"status": "pulling", "model": model}
+
+    # Ollama niet bereikbaar. Serve starten als de binary er is, anders installeren.
+    if shutil.which("ollama"):
+        await _spawn("ollama serve")
+        await _spawn(f"sleep 3 && ollama pull {model}")
+        log.infox("Ollama gestart + guard-model pull aangetrapt", model=model)
+        return {"status": "starting", "model": model}
+
+    # Binary afwezig → best-effort installeren (platform-aware), daarna serve+pull.
+    if sys.platform == "darwin" and shutil.which("brew"):
+        install = "brew install ollama && brew services start ollama || ollama serve"
+    elif sys.platform.startswith("linux"):
+        install = "curl -fsSL https://ollama.com/install.sh | sh"
+    else:
+        log.warningx("Ollama ontbreekt en kan niet automatisch geïnstalleerd worden "
+                     "op dit platform — installeer handmatig", platform=sys.platform)
+        return {"status": "missing", "reason": "no installer for platform"}
+    try:
+        await _spawn(f"{install} && sleep 3 && ollama pull {model}")
+        log.infox("Ollama-installatie + guard-model pull aangetrapt (achtergrond)", model=model)
+        return {"status": "installing", "model": model}
+    except Exception as exc:  # noqa: BLE001
+        log.warningx("Ollama auto-install mislukt", error=str(exc)[:200])
+        return {"status": "error", "reason": str(exc)[:200]}

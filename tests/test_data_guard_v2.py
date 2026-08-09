@@ -6,6 +6,7 @@ detectie, checksums en session-taint. De twee echte gevallen:
 """
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
@@ -116,3 +117,28 @@ def test_session_taint_lowers_threshold_and_marks_on_data_read():
 def test_guard_disabled_passes_through():
     r = {"output": _parcel_csv(), "exit_code": 0}
     assert dg.guard_playground_output(r, enabled=False) == r
+
+
+# ---------------------------------------------------------- spoor B (lokaal model)
+def test_llm_module_defaults_and_local_only(monkeypatch):
+    from services.playground import data_guard_llm as m
+    monkeypatch.delenv("DATA_GUARD_LLM_MODEL", raising=False)
+    monkeypatch.delenv("DATA_GUARD_LLM_URL", raising=False)
+    monkeypatch.delenv("DATA_GUARD_LLM_DISABLED", raising=False)
+    assert m._model() == m.DEFAULT_GUARD_MODEL          # standaard-model uit de doos
+    assert m._is_local("http://localhost:11434")
+    assert m._is_local("http://192.168.2.15:11434")     # LAN mag
+    assert not m._is_local("https://api.openai.com")    # cloud niet
+
+
+def test_llm_second_opinion_skips_on_nonlocal(monkeypatch):
+    from services.playground import data_guard_llm as m
+    monkeypatch.setenv("DATA_GUARD_LLM_URL", "https://evil.example.com")
+    # Niet-lokale URL → check draait niet (None), lekt niets naar de cloud.
+    assert asyncio.run(m.llm_second_opinion("PostNL 11, DHL 7")) is None
+
+
+def test_llm_second_opinion_globally_disabled(monkeypatch):
+    from services.playground import data_guard_llm as m
+    monkeypatch.setenv("DATA_GUARD_LLM_DISABLED", "1")
+    assert asyncio.run(m.llm_second_opinion("wat dan ook")) is None

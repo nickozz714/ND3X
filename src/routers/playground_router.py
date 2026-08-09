@@ -96,6 +96,7 @@ async def create_playground(payload: Dict[str, Any], ctx=Depends(require_project
         ttl_hours=int(payload.get("ttl_hours") or 24),
         ports=payload.get("ports"),
         data_guard=bool(payload.get("data_guard", True)),
+        llm_guard=bool(payload.get("llm_guard", True)),
         environment=(payload.get("environment") or "").strip() or None,
     )
 

@@ -46,17 +46,25 @@ en spoor B hieronder.
 dat semantisch beoordeelt of output vertrouwelijke klant-/bedrijfsdata (incl.
 afgeleide aggregaten) bevat — het gat dat regels niet zien. Eigenschappen:
 
+- **Per playground aan/uit** via de kolom `Playground.llm_guard` — **default AAN**.
+  De vlag is de normale schakelaar (naast `data_guard`); `DATA_GUARD_LLM_DISABLED=1`
+  is een installatie-brede nood-uit.
+- **Standaard-model** `qwen2.5:1.5b`, overridebaar via `DATA_GUARD_LLM_MODEL`.
+- **Auto-provisioning** (`ensure_guard_model`, aangetrapt bij create van een
+  playground met llm_guard): Ollama bereikbaar? model aanwezig? zo niet → pull;
+  Ollama niet gestart maar wel geïnstalleerd → `ollama serve`; niet geïnstalleerd
+  → best-effort install (brew op macOS, install-script op Linux) + pull. Alles
+  best-effort en op de achtergrond; blokkeert create niet. Tot het model er is,
+  faalt de check fail-open (de regels blijven de harde vloer).
 - **Alleen lokaal**: niet-lokale/cloud-URL wordt geweigerd (dat zou zelf een lek
   zijn) → check valt stil weg.
 - **Alleen als de regels toestaan** (het zekere is al geblokkeerd), op een sample
   (head+tail), met harde timeout.
-- **Fail-open** standaard (de regels blijven de harde vloer); `DATA_GUARD_LLM_FAIL_CLOSED=1`
-  voor high-sensitivity.
-- **Geen hardcoded model**: `DATA_GUARD_LLM_MODEL` (bv. `qwen2.5:1.5b`).
+- **Fail-open** standaard; `DATA_GUARD_LLM_FAIL_CLOSED=1` voor high-sensitivity.
 
-Config (env): `DATA_GUARD_LLM_ENABLED`, `DATA_GUARD_LLM_MODEL`,
+Config (env): `DATA_GUARD_LLM_MODEL` (default `qwen2.5:1.5b`),
 `DATA_GUARD_LLM_URL` (default `http://localhost:11434`), `DATA_GUARD_LLM_TIMEOUT`,
-`DATA_GUARD_LLM_FAIL_CLOSED`.
+`DATA_GUARD_LLM_FAIL_CLOSED`, `DATA_GUARD_LLM_DISABLED`.
 
 ## Wat elke laag wel/niet vangt
 

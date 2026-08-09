@@ -14,6 +14,15 @@ from sqlalchemy.orm import sessionmaker
 from db.database import Base
 
 
+@pytest.fixture(autouse=True)
+def _no_guard_model_provisioning(monkeypatch):
+    """create() met llm_guard (default aan) trapt ensure_guard_model aan — dat mag
+    in de unit-tests geen echte Ollama-subprocessen/HTTP starten."""
+    async def _noop():
+        return {"status": "disabled"}
+    monkeypatch.setattr("services.playground.data_guard_llm.ensure_guard_model", _noop)
+
+
 class FakeRuntime:
     """Docker-runtime-dubbel: registreert aanroepen en simuleert containers."""
 

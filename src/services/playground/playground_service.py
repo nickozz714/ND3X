@@ -172,6 +172,7 @@ class PlaygroundService:
         ttl_hours: int = 24,
         ports: Optional[List[int]] = None,
         data_guard: bool = True,
+        llm_guard: bool = True,
         environment: Optional[str] = None,
     ) -> Dict[str, Any]:
         name = (name or "").strip()
@@ -204,6 +205,7 @@ class PlaygroundService:
                     "authenticated": bool(s.get("token"))} for s in specs],
             ports=[int(x) for x in (ports or [])][:8],
             data_guard=bool(data_guard),
+            llm_guard=bool(llm_guard),
             created_at=now, updated_at=now,
         )
         self.db.add(p)
@@ -229,6 +231,14 @@ class PlaygroundService:
             # effort — een provisioning-hik mag de playground niet laten falen.
             if p.allow_network:
                 await self._provision_base_tools(container_id)
+            # Spoor B staat standaard aan: zorg dat het lokale guard-model klaar is
+            # (Ollama draait + model gepulld). Best-effort, blokkeert create niet.
+            if p.llm_guard:
+                try:
+                    from services.playground.data_guard_llm import ensure_guard_model
+                    await ensure_guard_model()
+                except Exception as exc:  # noqa: BLE001 — nooit create laten falen
+                    log.warningx("Guard-model ensure overgeslagen", error=str(exc)[:200])
         except Exception as exc:  # noqa: BLE001 — record the failure on the row
             p.status = "error"
             p.error = str(exc)[:2000]
@@ -523,6 +533,7 @@ class PlaygroundService:
             "ttl_hours": p.ttl_hours, "expires_at": p.expires_at,
             "repos": p.repos or [], "ports": p.ports or [],
             "data_guard": bool(getattr(p, "data_guard", True)),
+            "llm_guard": bool(getattr(p, "llm_guard", True)),
             "error": p.error,
             "created_by": p.created_by,
             "created_at": p.created_at, "updated_at": p.updated_at,

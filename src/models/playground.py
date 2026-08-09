@@ -46,6 +46,9 @@ class Playground(Base):
     # Data-egress-guard: container-output richting het LLM wordt gescreend op
     # klant-/bulkdata (services/playground/data_guard.py). Default AAN.
     data_guard: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # Spoor B: lokale-model-tweedecheck (data_guard_llm.py) bovenop de regels —
+    # vangt de subtiele aggregatie-staart. Per playground, default AAN.
+    llm_guard: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     created_at: Mapped[str] = mapped_column(String(64), nullable=False)
