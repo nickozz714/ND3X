@@ -227,7 +227,20 @@ class ClaudeCodeChatAgent(CliAgentRunner):
                 "Schrijf blijvende output (resultaten, gegenereerde bestanden, "
                 "downloads die je wilt bewaren) naar /workspace — dat is het "
                 "persistente volume dat een herstart overleeft. Gebruik /tmp alleen "
-                "voor wegwerp-tussenbestanden; die zijn na een herstart weg."
+                "voor wegwerp-tussenbestanden; die zijn na een herstart weg.\n\n"
+                "### Data-egress-guard — GEHOORZAMEN, niet omzeilen\n"
+                "Container-output wordt gescreend door de ND3X data-egress-guard. "
+                "Klantdata (records én afgeleide aggregaten/statistieken over echte "
+                "klanten, orders, zendingen, vervoerders, steden, gewichten) mag de "
+                "playground NIET verlaten en dus NIET in je antwoord terechtkomen. "
+                "Als output wordt tegengehouden ([Playground data-guard] …): behandel "
+                "dat als DEFINITIEF. Meld eerlijk dat het door de guard is geblokkeerd "
+                "en STOP daarmee. Probeer het NOOIT te omzeilen — dus niet in kleinere "
+                "stukken opvragen, niet coderen/hashen/base64'en, niet parafraseren of "
+                "in proza samenvatten, niet naar een bestand schrijven om het later "
+                "alsnog te tonen. Werk uitsluitend metadata-gericht (schema's, "
+                "kolomnamen, tellingen van infra-objecten) en rapporteer geen "
+                "klant-inhoud of daarvan afgeleide cijfers."
             )
         # Since every skill's tools are now reachable, surface every enabled domain
         # skill (catalog + file roots + how-to), not just a pre-selected subset.
