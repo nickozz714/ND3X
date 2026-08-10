@@ -27,7 +27,7 @@ from db.database import Base
 AZURE_PROFILE_KINDS = ("msal_bundle", "service_principal", "bearer")
 
 # Where a profile can be synced to.
-AZURE_SYNC_TARGETS = ("host", "playground")
+AZURE_SYNC_TARGETS = ("host", "lab")
 
 
 class AzureProfile(Base):

@@ -216,11 +216,11 @@ class AzureProfileService:
         payload = self._decrypt(row)
         if target == "host":
             return await self._sync_to_host(row, payload)
-        if target == "playground":
+        if target == "lab":
             if not playground_id:
                 raise HTTPException(status_code=400, detail="playground_id is required for a playground sync.")
             return await self._sync_to_playground(row, payload, playground_id, az_dir, project_id)
-        raise HTTPException(status_code=400, detail="target must be 'host' or 'playground'.")
+        raise HTTPException(status_code=400, detail="target must be 'host' or 'lab'.")
 
     async def _sync_to_host(self, row: AzureProfile, payload: Dict[str, Any]) -> Dict[str, Any]:
         from services.assistants.ask_job_callbacks import az_login_service
@@ -252,4 +252,4 @@ class AzureProfileService:
         files = {k: v for k, v in payload.items() if k in AZ_BUNDLE_FILES}
         res = await PlaygroundService(self.db).az_login(
             playground_id, project_id=project_id, az_dir=az_dir, files=files)
-        return {"ok": bool(res.get("ok")), "target": "playground", "detail": res}
+        return {"ok": bool(res.get("ok")), "target": "lab", "detail": res}

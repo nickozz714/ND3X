@@ -140,8 +140,8 @@ def test_sync_to_playground_pushes_bundle(db, monkeypatch):
 
     import services.playground.playground_service as pgs
     monkeypatch.setattr(pgs.PlaygroundService, "az_login", fake_az_login)
-    res = asyncio.run(svc.sync(row.id, target="playground", playground_id="pg-1", az_dir="/root/.azure", project_id="p"))
-    assert res["ok"] and res["target"] == "playground"
+    res = asyncio.run(svc.sync(row.id, target="lab", playground_id="pg-1", az_dir="/root/.azure", project_id="p"))
+    assert res["ok"] and res["target"] == "lab"
     assert seen["pg"] == "pg-1" and "msal_token_cache.json" in seen["files"]
 
 
@@ -150,4 +150,4 @@ def test_sp_cannot_sync_to_playground(db):
     row = svc.create(AzureProfileCreate(name="SP", kind="service_principal",
                     tenant_id="t", client_id="c", client_secret="s"), org_id=1, project_id="p")
     with pytest.raises(Exception):
-        asyncio.run(svc.sync(row.id, target="playground", playground_id="pg-1"))
+        asyncio.run(svc.sync(row.id, target="lab", playground_id="pg-1"))
