@@ -310,7 +310,7 @@ def build_server():
 
         mcp.add_tool(FunctionTool(
             name="system__shell_exec",
-            description=("Voer een bash-commando uit IN de gekoppelde playground-container "
+            description=("Voer een bash-commando uit IN de gekoppelde lab-container "
                          "(werkmap /workspace). Output gaat door de ND3X data-egress-guard. "
                          "Dit is het enige uitvoeringspad; er zijn geen eigen shell/file-tools."),
             parameters={

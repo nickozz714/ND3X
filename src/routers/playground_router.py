@@ -14,8 +14,8 @@ from db.database import get_db
 from services.playground.playground_service import PlaygroundService
 
 router = APIRouter(
-    prefix="/playgrounds",
-    tags=["playgrounds"],
+    prefix="/labs",
+    tags=["labs"],
     dependencies=[Depends(require_user)],
 )
 
@@ -23,7 +23,7 @@ router = APIRouter(
 # Authorization-header zetten vanuit de browser, dus auth loopt via een
 # token-queryparam die het endpoint zelf valideert (require_user verwacht een
 # HTTP Request en kan hier niet als router-dependency draaien).
-ws_router = APIRouter(prefix="/playgrounds", tags=["playgrounds"])
+ws_router = APIRouter(prefix="/labs", tags=["labs"])
 
 
 def _service(db: Session) -> PlaygroundService:

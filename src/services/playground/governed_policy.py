@@ -138,7 +138,7 @@ def classify_command(command: str | None) -> Tuple[str, str]:
 # ── Uitleg voor de planner-agent ─────────────────────────────────────────────
 PLANNER_POLICY = (
     "### Governed data-policy — wat mag TERUG naar jou (het model)\n"
-    "In een playground-gebonden run scheidt ND3X twee soorten output. TELLING-"
+    "In een lab-gebonden run scheidt ND3X twee soorten output. TELLING-"
     "VEILIGE resultaten mogen terug in jouw context; WAARDE-ONTHULLENDE resultaten "
     "gaan naar de GEBRUIKER (UI), niet naar jou — die worden voor jou geblokkeerd.\n\n"
     "TELLING-VEILIG (vraag deze gerust op; komt terug):\n"

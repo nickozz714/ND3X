@@ -213,8 +213,8 @@ class ClaudeCodeChatAgent(CliAgentRunner):
         # zijn hier bewust niet beschikbaar (host-identiteit, buiten de guard).
         if _pg:
             instructions += (
-                "\n\n## Playground-gebonden run — Azure/Fabric IN de container\n"
-                "Deze chat is gekoppeld aan een playground-container met een Azure-"
+                "\n\n## Lab-gebonden run — Azure/Fabric IN de container\n"
+                "Deze chat is gekoppeld aan een lab-container met een Azure-"
                 "identiteit gesynct in ~/.azure. Doe ALLE Azure/Fabric/OneLake-taken "
                 "in de container via system__shell_exec: gebruik de `az` CLI (bv. "
                 "`az account show`, `az rest --url …` tegen de Fabric/OneLake REST-"
@@ -233,7 +233,7 @@ class ClaudeCodeChatAgent(CliAgentRunner):
                 "Klantdata (records én afgeleide aggregaten/statistieken over echte "
                 "klanten, orders, zendingen, vervoerders, steden, gewichten) mag de "
                 "playground NIET verlaten en dus NIET in je antwoord terechtkomen. "
-                "Als output wordt tegengehouden ([Playground data-guard] …): behandel "
+                "Als output wordt tegengehouden ([Lab data-guard] …): behandel "
                 "dat als DEFINITIEF. Meld eerlijk dat het door de guard is geblokkeerd "
                 "en STOP daarmee. Probeer het NOOIT te omzeilen — dus niet in kleinere "
                 "stukken opvragen, niet coderen/hashen/base64'en, niet parafraseren of "

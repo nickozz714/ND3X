@@ -167,7 +167,7 @@ class BuiltinMCPClient:
             if _apid():
                 return _err("Dit gesprek is aan een playground gekoppeld: host-scripts zijn "
                             "hier niet beschikbaar. Gebruik system__shell_exec — dat draait "
-                            "in de playground-container.")
+                            "in de lab-container.")
             return await self._run_script(tool[len("shell__"):], args or {})
 
         if internal_tool_registry.has_tool(tool):
@@ -221,7 +221,7 @@ class BuiltinMCPClient:
                         await svc.write_file(playground_id, data_sink, raw)
                         guarded = {**guarded, "output": (guarded.get("output") or "") + (
                             f"\n\nDe volledige uitkomst is voor de GEBRUIKER opgeslagen in "
-                            f"{data_sink} (zichtbaar via de playground-bestanden); de inhoud "
+                            f"{data_sink} (zichtbaar via de lab-bestanden); de inhoud "
                             f"gaat niet naar het model. Verwijs de gebruiker daarheen i.p.v. "
                             f"te proberen de inhoud alsnog te tonen.")}
                     except Exception as werr:  # noqa: BLE001 — sink is best-effort

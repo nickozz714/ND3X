@@ -44,7 +44,7 @@ _RECORD_ROW_THRESHOLD = 10      # zoveel getypte record-rijen = dataset
 _RECORD_ROW_THRESHOLD_STRICT = 3  # strenger bij data-plane herkomst of tainted sessie
 
 GUARD_MESSAGE = (
-    "[Playground data-guard] De output is TEGENGEHOUDEN: hij lijkt klant- of "
+    "[Lab data-guard] De output is TEGENGEHOUDEN: hij lijkt klant- of "
     "recorddata te bevatten ({reason}). Gegevens mogen de playground niet "
     "verlaten. Werk metadata-gericht: vraag schema's, kolomnamen en aantallen "
     "op (bijv. LIMIT 0, DESCRIBE, `head -c` op configbestanden) en rapporteer "
