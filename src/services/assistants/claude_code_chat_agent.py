@@ -242,6 +242,8 @@ class ClaudeCodeChatAgent(CliAgentRunner):
                 "kolomnamen, tellingen van infra-objecten) en rapporteer geen "
                 "klant-inhoud of daarvan afgeleide cijfers."
             )
+            from services.playground.governed_policy import PLANNER_POLICY
+            instructions += "\n\n" + PLANNER_POLICY
         # Since every skill's tools are now reachable, surface every enabled domain
         # skill (catalog + file roots + how-to), not just a pre-selected subset.
         domain_skills = self._enabled_domain_skill_names()

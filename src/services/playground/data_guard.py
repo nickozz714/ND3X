@@ -261,17 +261,40 @@ def guard_playground_output(result: Dict[str, Any], *, enabled: bool,
         return result
     text = result.get("output") or ""
 
-    provenance = classify_command(command)
+    # Governed-policy: deterministische shape-classificatie van de query.
+    # Waarde-onthullend (SELECT col, DISTINCT-waarden, MIN/MAX/GROUP BY, samples)
+    # → nooit naar het model; telling-veilig (COUNT/DESCRIBE/structuur) → toestaan.
+    try:
+        from services.playground.governed_policy import classify_command as _gov
+        gov_class, gov_reason = _gov(command)
+    except Exception:  # noqa: BLE001 — policy mag de guard nooit breken
+        gov_class, gov_reason = ("unknown", "")
+
+    # Telling-veilig (COUNT/structuur) → behandel als control-plane: doorlaten,
+    # alleen het harde PII-vangnet blijft gelden. Anders de eigen provenance.
+    provenance = "control" if gov_class == "counting_safe" else classify_command(command)
+
+    # Session-taint: een data-plane read OF een waarde-onthullende query markeert
+    # de sessie, zodat latere (mogelijk geaggregeerde) output strenger wordt.
     tainted = False
     if playground_id:
         try:
             from services.playground.execution_context import (
                 is_data_plane_tainted, mark_data_plane_touched)
             tainted = is_data_plane_tainted(playground_id)
-            if provenance == "data":
+            if provenance == "data" or gov_class == "value_revealing":
                 mark_data_plane_touched(playground_id)
         except Exception:  # noqa: BLE001 — taint mag de guard nooit breken
             pass
+
+    # Waarde-onthullende query: deterministisch blokkeren (route naar de gebruiker).
+    if gov_class == "value_revealing":
+        return {
+            **result,
+            "output": GUARD_MESSAGE.format(reason=f"waarde-onthullende query ({gov_reason})"),
+            "guarded": True,
+            "guard_reason": f"value_revealing: {gov_reason}",
+        }
 
     verdict = inspect_output(text, provenance=provenance, tainted=tainted)
     if not verdict["allowed"]:

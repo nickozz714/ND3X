@@ -10,6 +10,38 @@ schema's, kolomnamen, tellingen); klant-**records** (rijen met business-waarden)
 niet. v1 miste dit — het blokkeerde een lijst van 857 workspace-namen (geen PII,
 wél "bulk") en liet 29 parcel-records door (onder de 50-rijen-drempel).
 
+## Governed-tool-policy: telling-veilig vs waarde-onthullend
+
+De sterkste deterministische laag (`governed_policy.py`) classificeert de **query/
+commando-vorm**, niet de tekst — dus niet te omzeilen door chunken. Kern (Nick):
+datakwaliteitswerk is grotendeels TELLINGEN en STRUCTUUR; die onthullen geen
+individuele klant en mogen naar het cloud-model. Zodra een query ECHTE WAARDEN of
+MAGNITUDES teruggeeft, hoort dat naar de GEBRUIKER, niet naar het model.
+
+- **TELLING-VEILIG → naar het model:** `information_schema`/`DESCRIBE`/`SHOW`,
+  kolomnamen/types, table properties, `DESCRIBE HISTORY/DETAIL`; `COUNT(*)`,
+  `COUNT(col)`, `COUNT(DISTINCT col)`, null-counts, duplicaat-count (PK-uniciteit),
+  orphan-count (referentiële integriteit), `EXISTS`/boolean-checks; dataframe
+  `.shape/.columns/.dtypes/.info()/.isnull().sum()/.nunique()/len()`.
+- **WAARDE-ONTHULLEND → naar de gebruiker (geblokkeerd voor het model):**
+  `SELECT` van datakolommen / `SELECT *` / samples (`head/tail/LIMIT n>0`);
+  `SELECT DISTINCT <col>` (de waarden); `MIN/MAX/SUM/AVG/STDDEV/MEDIAN/PERCENTILE/
+  MODE`; `GROUP BY` op een waardekolom; `.value_counts()/.unique()/.head()/
+  .describe()/.min()/.max()/.mean()/.sum()/.to_csv/print(df[col])`.
+
+Cruciaal onderscheid: `COUNT(DISTINCT status)` (=5) is veilig; `SELECT DISTINCT
+status` (PostNL, DHL…) is de inhoud. Precies waar het eerder lekte.
+
+De guard blokkeert waarde-onthullende output **deterministisch, ongeacht grootte**
+(dus ook de 5 carrier-labels die de record-heuristiek zou missen), en laat
+telling-veilige output door (alleen het PII-vangnet blijft gelden). De policy-
+regels worden ook in de **planner-instructie** geïnjecteerd (`PLANNER_POLICY`),
+zodat de agent weet wat telling-veilig is en z'n werk zo structureert.
+
+Eerlijke grens: dit is een sterkende, shape-gebaseerde laag op het commando. Het
+volledige twee-kanaal (waarde-output naar de UI renderen i.p.v. naar het model)
+is de vervolgstap — zie docs/PLAYGROUND-DATASAFE.md.
+
 ## Drie regel-lagen (de harde vloer, geen model nodig)
 
 1. **PII-vangnet, checksum-gevalideerd** — altijd blok, ongeacht herkomst:
