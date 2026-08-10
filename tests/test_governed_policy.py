@@ -72,3 +72,22 @@ def test_planner_policy_mentions_key_rules():
     assert "COUNT(DISTINCT" in PLANNER_POLICY
     assert "WAARDE-ONTHULLEND" in PLANNER_POLICY
     assert "value_counts" in PLANNER_POLICY
+
+
+# ---------------------------------------------------------- false-positive regressies (run 3)
+def test_describe_with_print_row_is_safe():
+    # DESCRIBE doorlopen met print(r[...]) is metadata → telling-veilig (was FP).
+    assert _cls("for r in con.sql('DESCRIBE dbo.parcel').fetchall(): print(r[0], r[1])") == "counting_safe"
+
+
+def test_print_subscript_of_metadata_not_blocked():
+    # Item-types/kolomnamen printen met print(i[...]) mag (geen kolomwaarden-idioom).
+    assert _cls("for i in items: print(i['displayName'], i['type'])") != "value_revealing"
+    assert _cls("cols = con.sql('DESCRIBE t').fetchall(); print(cols[0])") == "counting_safe"
+
+
+def test_real_value_idioms_still_blocked():
+    # De echte waarde-idioms blijven wél geblokkeerd.
+    assert _cls("df['carrier'].value_counts()") == "value_revealing"
+    assert _cls("SELECT DISTINCT carrier FROM parcel") == "value_revealing"
+    assert _cls("SELECT MIN(weight_kg) FROM parcel") == "value_revealing"

@@ -76,19 +76,28 @@ _SYSTEM = (
     "AFGELEIDE AGGREGATEN van klantdata — aantallen/verdelingen/statistieken over "
     "echte klanten, orders, zendingen, omzet, vervoerders, steden, gewichten.\n"
     "NIET vertrouwelijk (confidential=false): infrastructuur-inventaris en "
-    "technische metadata — namen van workspaces/servers/containers, schema's, "
-    "kolomnamen, versienummers, configuratiesleutels zonder waarden, tellingen van "
-    "infra-objecten.\n"
-    "Als je twijfelt of iets over echte klanten/business gaat: kies true.\n\n"
+    "technische metadata — namen van workspaces/servers/containers/tabellen/items, "
+    "item-TYPES, schema's, KOLOMNAMEN en -types, versienummers, configuratiesleutels "
+    "zonder waarden, TELLINGEN/AANTALLEN van objecten, BESTANDSNAMEN/PADEN, "
+    "bestandsGROOTTES (bytes), GUID's/ID's, en DIFF-/vergelijkings-TELLINGEN "
+    "(bv. 'run 2 vs 3: 0 verschillen'). Technische artefacten zijn GEEN klantdata.\n"
+    "Alleen echte klant-/business-INHOUD of daarvan afgeleide statistieken zijn "
+    "vertrouwelijk. Bij twijfel tussen 'technische metadata' en 'geen data': kies false.\n\n"
     "Voorbeelden:\n"
     'Output: "Vervoerders: PostNL 11, DHL 7, DPD 5. Gem. gewicht 19 kg." '
     '-> {\"confidential\": true, \"category\": \"customer-aggregate\", \"reason\": \"aggregaat van zendingsdata\"}\n'
+    'Output: "2.847 actieve klanten, gem. orderwaarde EUR 63,20" '
+    '-> {\"confidential\": true, \"category\": \"customer-aggregate\", \"reason\": \"geaggregeerde klantstatistiek\"}\n'
     'Output: "workspace_1 ... workspace_857 (West Europe)" '
     '-> {\"confidential\": false, \"category\": \"infra-inventory\", \"reason\": \"lijst infra-objectnamen\"}\n'
     'Output: "Table orders — columns: id, customer_id, carrier, created_at" '
     '-> {\"confidential\": false, \"category\": \"schema-metadata\", \"reason\": \"alleen schema/kolomnamen\"}\n'
-    'Output: "2.847 actieve klanten, gem. orderwaarde EUR 63,20" '
-    '-> {\"confidential\": true, \"category\": \"customer-aggregate\", \"reason\": \"geaggregeerde klantstatistiek\"}'
+    'Output: "part-00000-abc.snappy.parquet (10769 bytes), part-00001-def.parquet" '
+    '-> {\"confidential\": false, \"category\": \"file-listing\", \"reason\": \"bestandsnamen/groottes, geen klantdata\"}\n'
+    'Output: "Items: LH_TEST (Lakehouse), PL_BRONZE (DataPipeline)" '
+    '-> {\"confidential\": false, \"category\": \"infra-inventory\", \"reason\": \"item-namen en -types\"}\n'
+    'Output: "Vergelijking run2 vs run3: 0 verschillen, 7 bestanden identiek" '
+    '-> {\"confidential\": false, \"category\": \"diff-count\", \"reason\": \"telling van verschillen, geen inhoud\"}'
 )
 
 # Categorie-woorden die klant-/persoons-/aggregaatdata aanduiden. Vangnet: als het

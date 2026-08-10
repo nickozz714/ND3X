@@ -51,7 +51,10 @@ _VALUE_PATTERNS = [
     r"\.head\s*\(", r"\.tail\s*\(", r"\.sample\s*\(", r"\.describe\s*\(",
     r"\.mode\s*\(", r"\.nlargest\s*\(", r"\.nsmallest\s*\(",
     r"\.(min|max|mean|median|sum|std|var|quantile)\s*\(",
-    r"\bprint\s*\(\s*\w+\[",                 # print(df['col']) / print(df[cols])
+    # NB: bewust GEEN generieke `print(x[...])` — dat matchte ook print(item[...]) /
+    # print(row[...]) bij pure metadata (item-types, kolomnamen uit DESCRIBE) →
+    # te veel false positives. Rauwe kolomwaarden worden gevangen via de expliciete
+    # idioms hierboven + de SELECT-kolom-check.
     r"\.to_(csv|json|dict|markdown|string|records|numpy|list)\s*\(",
     r"\.tolist\s*\(",
 ]
@@ -60,9 +63,11 @@ _VALUE_RE = re.compile("|".join(_VALUE_PATTERNS), re.IGNORECASE)
 # ── STRUCTUUR-VEILIG (metadata; veilig ook als het een SELECT is) ────────────
 _STRUCTURE_SAFE_PATTERNS = [
     r"\binformation_schema\b",
-    r"\bDESCRIBE\b", r"\bSHOW\s+(TABLES|COLUMNS|SCHEMAS|DATABASES|PARTITIONS|TBLPROPERTIES)\b",
+    # SQL DESCRIBE <table> / DESCRIBE HISTORY|DETAIL — NIET pandas .describe()
+    # (dat is een value-idiom): vereis whitespace+identifier, geen punt ervoor.
+    r"(?<!\.)\bDESCRIBE\s+\w",
+    r"\bSHOW\s+(TABLES|COLUMNS|SCHEMAS|DATABASES|PARTITIONS|TBLPROPERTIES)\b",
     r"\bEXPLAIN\b", r"\bLIMIT\s+0\b",
-    r"\bDESCRIBE\s+HISTORY\b", r"\bDESCRIBE\s+DETAIL\b",
     r"\.shape\b", r"\.columns\b", r"\.dtypes\b", r"\.info\s*\(",
     r"\.isnull\s*\(\s*\)\s*\.sum", r"\.isna\s*\(\s*\)\s*\.sum",
     r"\.nunique\s*\(", r"\blen\s*\(",
@@ -106,14 +111,18 @@ def classify_command(command: str | None) -> Tuple[str, str]:
     if re.search(r"\.(isnull|isna|notnull|notna)\s*\(\s*\)\s*\.sum\s*\(", cmd, re.IGNORECASE):
         return ("counting_safe", "null-telling (.isnull().sum())")
 
-    # 1) Expliciete waarde-onthullende idioms winnen altijd.
+    # 1) Ondubbelzinnige structuur/metadata (DESCRIBE, information_schema, SHOW,
+    #    LIMIT 0, .columns/.dtypes/.info) is telling-veilig — óók als de code de
+    #    uitkomst met print(row[...]) doorloopt. Dit staat vóór de value-idioms
+    #    zodat metadata niet ten onrechte wordt geblokkeerd.
+    if _STRUCTURE_SAFE_RE.search(cmd):
+        return ("counting_safe", "structuur/metadata (information_schema/DESCRIBE/shape/…)")
+
+    # 2) Expliciete waarde-onthullende idioms (value_counts/describe/min/max/DISTINCT-
+    #    waarden/GROUP BY/…) → waarde-onthullend.
     mv = _VALUE_RE.search(cmd)
     if mv:
         return ("value_revealing", f"waarde-onthullende operatie: {mv.group(0).strip()}")
-
-    # 2) Ondubbelzinnige structuur/metadata is veilig, ook als het een SELECT is.
-    if _STRUCTURE_SAFE_RE.search(cmd):
-        return ("counting_safe", "structuur/metadata (information_schema/DESCRIBE/shape/…)")
 
     # 3) SELECT van echte kolommen (ruwe rijen) → waarde-onthullend.
     if _select_returns_values(cmd):
