@@ -43,6 +43,28 @@ class AssistantThreadService:
             raise HTTPException(status_code=404, detail="Thread not found")
         return item
 
+    async def assert_thread_visible(
+        self, thread_id: str, *, org_id: Optional[int] = None, project_id: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Tenant guard for by-id thread endpoints. A thread is only reachable
+        within the caller's active tenant scope — mirrors list_threads (org match,
+        NULL org = legacy/shared; active project match, NULL project only when no
+        active project). A cross-project/cross-org id resolves to 404, closing the
+        by-id thread leak. Returns the thread dict so callers can reuse it."""
+        item = await self.repository.get_thread(thread_id)
+        if not item:
+            raise HTTPException(status_code=404, detail="Thread not found")
+        t_org = item.get("org_id")
+        if org_id is not None and t_org is not None and t_org != org_id:
+            raise HTTPException(status_code=404, detail="Thread not found")
+        t_proj = item.get("project_id")
+        if project_id:
+            if t_proj != project_id:
+                raise HTTPException(status_code=404, detail="Thread not found")
+        elif t_proj is not None:
+            raise HTTPException(status_code=404, detail="Thread not found")
+        return item
+
     async def list_threads(
         self,
         *,

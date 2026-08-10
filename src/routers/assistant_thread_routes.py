@@ -124,29 +124,38 @@ async def list_threads(
 
 
 @router.get("/threads/{thread_id}")
-async def get_thread(thread_id: str):
-    return await AssistantThreadService().get_thread(thread_id)
+async def get_thread(thread_id: str, ctx=Depends(require_project)):
+    svc = AssistantThreadService()
+    await svc.assert_thread_visible(thread_id, org_id=ctx.org_id, project_id=ctx.project_id)
+    return await svc.get_thread(thread_id)
 
 @router.patch("/threads/{thread_id}")
-async def update_thread(thread_id: str, payload: Dict[str, Any]):
-    return await AssistantThreadService().update_thread(thread_id, payload)
+async def update_thread(thread_id: str, payload: Dict[str, Any], ctx=Depends(require_project)):
+    svc = AssistantThreadService()
+    await svc.assert_thread_visible(thread_id, org_id=ctx.org_id, project_id=ctx.project_id)
+    return await svc.update_thread(thread_id, payload)
 
 
 @router.delete("/threads/{thread_id}")
 async def delete_thread(
     thread_id: str,
     delete_memories: bool = Query(default=False),
+    ctx=Depends(require_project),
 ):
     """Delete a thread + its messages. Set delete_memories=true to also remove
     the thread's memories, beliefs and curiosity jobs (the front-end asks)."""
-    return await AssistantThreadService().delete_thread(thread_id, delete_memories=delete_memories)
+    svc = AssistantThreadService()
+    await svc.assert_thread_visible(thread_id, org_id=ctx.org_id, project_id=ctx.project_id)
+    return await svc.delete_thread(thread_id, delete_memories=delete_memories)
 
 @router.post("/threads/{thread_id}/messages/{message_id}/important")
-async def set_message_important(thread_id: str, message_id: str, payload: Dict[str, Any]):
+async def set_message_important(thread_id: str, message_id: str, payload: Dict[str, Any], ctx=Depends(require_project)):
     """Flag/unflag a message as important. Flagging forces it into the cognition
     pipeline (memory/belief/curiosity), bypassing the triviality router."""
+    svc = AssistantThreadService()
+    await svc.assert_thread_visible(thread_id, org_id=ctx.org_id, project_id=ctx.project_id)
     important = bool(payload.get("important", True))
-    return await AssistantThreadService().mark_message_important(
+    return await svc.mark_message_important(
         thread_id=thread_id, message_id=message_id, important=important
     )
 
@@ -156,8 +165,11 @@ async def list_thread_messages(
     thread_id: str,
     limit: int = Query(default=100, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
+    ctx=Depends(require_project),
 ):
-    return await AssistantThreadService().list_messages(
+    svc = AssistantThreadService()
+    await svc.assert_thread_visible(thread_id, org_id=ctx.org_id, project_id=ctx.project_id)
+    return await svc.list_messages(
         thread_id=thread_id,
         limit=limit,
         offset=offset,

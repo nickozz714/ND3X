@@ -379,6 +379,7 @@ class AssistantThreadRepository:
             "id": row.id,
             "title": row.title,
             "summary": row.summary,
+            "org_id": getattr(row, "org_id", None),
             "project_id": row.project_id,
             "category_id": getattr(row, "category_id", None),
             "playground_id": getattr(row, "playground_id", None),
