@@ -163,13 +163,36 @@ def _assert_wf_manageable(db, ctx, workflow_id: int):
         raise HTTPException(status_code=404, detail="Workflow not found")
     assert_asset_manageable(ctx, getattr(row, "project_id", None), what="workflows")
 
+
+def _wf_visible(ctx, wf) -> bool:
+    """Read-visibility van een workflow binnen de actieve tenant — spiegelt
+    WorkflowRepository.get_all: een actief project ziet alleen zijn eigen
+    workflows (NULL-project alleen zonder actief project); de org moet matchen of
+    NULL/legacy zijn. Voorkomt cross-tenant lezen via GET /workflows/{id}."""
+    proj = getattr(wf, "project_id", None)
+    org = getattr(wf, "org_id", None)
+    if getattr(ctx, "project_id", None):
+        if proj != ctx.project_id:
+            return False
+    elif proj is not None:
+        return False
+    if org is not None and getattr(ctx, "org_id", None) is not None and org != ctx.org_id:
+        return False
+    return True
+
+
 @router.get("/{workflow_id}", response_model=WorkflowRead)
-def get_workflow(workflow_id: int, service: WorkflowService = Depends(get_workflow_service)):
+def get_workflow(workflow_id: int, service: WorkflowService = Depends(get_workflow_service),
+                 ctx=Depends(require_project)):
     log.infox(
         "Workflow ophalen gestart",
         workflow_id=workflow_id,
     )
     result = service.get_with_operations(workflow_id)
+    # Tenant-scope de by-id read: een workflow van een ander project/org is
+    # onzichtbaar (→ 404), net als in de lijst.
+    if result is None or not _wf_visible(ctx, result):
+        raise HTTPException(status_code=404, detail="Workflow not found")
     log.infox(
         "Workflow ophalen afgerond",
         workflow_id=workflow_id,
