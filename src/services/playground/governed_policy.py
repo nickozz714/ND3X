@@ -160,5 +160,9 @@ PLANNER_POLICY = (
     "Werk dus datakwaliteit metadata-gericht: profileer met TELLINGEN (nulls, "
     "uniciteit, integriteit, distinct-counts) en laat echte waarden/verdelingen "
     "aan de gebruiker zien i.p.v. ze zelf op te vragen. Probeer waarde-onthullende "
-    "output NIET te omzeilen (chunken/coderen/parafraseren) — dat wordt geblokkeerd."
+    "output NIET te omzeilen (chunken/coderen/parafraseren) — dat wordt geblokkeerd.\n"
+    "Als output wordt tegengehouden, schrijft ND3X de VOLLEDIGE uitkomst automatisch "
+    "naar een bestand in /workspace/nd3x-data/ dat de gebruiker kan openen. Verwijs "
+    "de gebruiker naar dat bestand (dat pad krijg je terug als 'data_sink') in plaats "
+    "van de inhoud alsnog te proberen tonen."
 )

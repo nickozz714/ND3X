@@ -207,6 +207,26 @@ class BuiltinMCPClient:
                     reason = verdict.get("reason") or "lokaal model: vertrouwelijke data"
                     guarded = {**result, "output": GUARD_MESSAGE.format(reason=reason),
                                "guarded": True, "guard_reason": reason}
+            # Twee-kanaal / trusted sink: is er output tegengehouden voor het model,
+            # dan blijft de VOLLEDIGE uitkomst wél beschikbaar voor de GEBRUIKER —
+            # weggeschreven naar een bestand in de playground (blijft in de container,
+            # gaat niet naar het model). Het model krijgt alleen de verwijzing.
+            data_sink = None
+            if guard_on and guarded.get("guarded"):
+                raw = result.get("output") or ""
+                if raw:
+                    from uuid import uuid4
+                    data_sink = f"/workspace/nd3x-data/result_{uuid4().hex[:12]}.txt"
+                    try:
+                        await svc.write_file(playground_id, data_sink, raw)
+                        guarded = {**guarded, "output": (guarded.get("output") or "") + (
+                            f"\n\nDe volledige uitkomst is voor de GEBRUIKER opgeslagen in "
+                            f"{data_sink} (zichtbaar via de playground-bestanden); de inhoud "
+                            f"gaat niet naar het model. Verwijs de gebruiker daarheen i.p.v. "
+                            f"te proberen de inhoud alsnog te tonen.")}
+                    except Exception as werr:  # noqa: BLE001 — sink is best-effort
+                        log.warningx("Trusted-sink schrijven mislukt", error=str(werr)[:200])
+                        data_sink = None
             # Zelfde vorm als de host-executor zodat de agent niets merkt.
             return {
                 "stdout": guarded.get("output") or "",
@@ -214,6 +234,7 @@ class BuiltinMCPClient:
                 "returncode": guarded.get("exit_code", 0),
                 "playground_id": playground_id,
                 **({"data_guard": guarded.get("guard_reason")} if guarded.get("guarded") else {}),
+                **({"data_sink": data_sink} if data_sink else {}),
             }
         finally:
             db.close()
