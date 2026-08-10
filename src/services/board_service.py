@@ -23,6 +23,12 @@ from schemas.board import BoardItemCreate, BoardItemUpdate
 
 log = get_logger(__name__)
 
+# Sentinel for "caller did not ask for tenant scoping" — lets internal callers
+# (board__* tools, the board_pull/reconcile paths) keep the unscoped by-id lookup
+# while the human router opts INTO project scoping. None is a real scope value
+# ("org-shared / project_id IS NULL"), so it can't double as "unscoped".
+_UNSCOPED = object()
+
 
 def _validate_enum(value: Optional[str], allowed: tuple, field: str) -> Optional[str]:
     if value is None:
@@ -70,8 +76,19 @@ class BoardService:
             items = items[:limit]
         return items
 
-    def get_item(self, item_id: int) -> Optional[BoardItem]:
-        return self.db.query(BoardItem).filter(BoardItem.id == item_id).first()
+    def get_item(self, item_id: int, *, project_scope: Any = _UNSCOPED) -> Optional[BoardItem]:
+        """Load a board item by id. Pass ``project_scope`` (the active project id,
+        or None for the org-shared view) to enforce TENANT scoping: the item must
+        belong to that project, else it is invisible (→ None → 404). Mirrors
+        list_items so a cross-project/cross-org id can't be read/mutated by id.
+        Omit project_scope for internal callers that are already project-scoped."""
+        q = self.db.query(BoardItem).filter(BoardItem.id == item_id)
+        if project_scope is not _UNSCOPED:
+            if project_scope:
+                q = q.filter(BoardItem.project_id == project_scope)
+            else:
+                q = q.filter(BoardItem.project_id.is_(None))
+        return q.first()
 
     def is_ready(self, item: BoardItem) -> bool:
         """An item is ready when every dependency is done (or it has none)."""
@@ -131,8 +148,9 @@ class BoardService:
         log.infox("Board item aangemaakt", item_id=item.id, actor=actor, status=item.status)
         return item
 
-    def update_item(self, item_id: int, data: BoardItemUpdate, *, actor: str = "user") -> Optional[BoardItem]:
-        item = self.get_item(item_id)
+    def update_item(self, item_id: int, data: BoardItemUpdate, *, actor: str = "user",
+                    project_scope: Any = _UNSCOPED) -> Optional[BoardItem]:
+        item = self.get_item(item_id, project_scope=project_scope)
         if item is None:
             return None
         actor = _validate_enum(actor, BOARD_ORIGINS, "actor") or "user"
@@ -161,8 +179,8 @@ class BoardService:
             patch.result = result
         return self.update_item(item_id, patch, actor=actor)
 
-    def delete_item(self, item_id: int) -> bool:
-        item = self.get_item(item_id)
+    def delete_item(self, item_id: int, *, project_scope: Any = _UNSCOPED) -> bool:
+        item = self.get_item(item_id, project_scope=project_scope)
         if item is None:
             return False
         self.db.delete(item)

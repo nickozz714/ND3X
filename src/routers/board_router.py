@@ -12,7 +12,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
-from authentication.dependencies import require_project, require_user
+from authentication.dependencies import require_project
 from db.database import get_db
 from schemas.board import BoardItemCreate, BoardItemRead, BoardItemUpdate
 from services.board_service import BoardService
@@ -51,10 +51,12 @@ def create_item(data: BoardItemCreate, db: Session = Depends(get_db), ctx=Depend
 
 
 @router.put("/items/{item_id}", response_model=BoardItemRead)
-def update_item(item_id: int, data: BoardItemUpdate, db: Session = Depends(get_db), user=Depends(require_user)):
+def update_item(item_id: int, data: BoardItemUpdate, db: Session = Depends(get_db), ctx=Depends(require_project)):
+    # Scope to the active project so a numeric id from another project/org can't
+    # be mutated (cross-tenant leak): a non-matching id resolves to 404.
     svc = _svc(db)
     try:
-        item = svc.update_item(item_id, data, actor="user")
+        item = svc.update_item(item_id, data, actor="user", project_scope=ctx.project_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     if item is None:
@@ -63,7 +65,7 @@ def update_item(item_id: int, data: BoardItemUpdate, db: Session = Depends(get_d
 
 
 @router.delete("/items/{item_id}")
-def delete_item(item_id: int, db: Session = Depends(get_db), user=Depends(require_user)):
-    if not _svc(db).delete_item(item_id):
+def delete_item(item_id: int, db: Session = Depends(get_db), ctx=Depends(require_project)):
+    if not _svc(db).delete_item(item_id, project_scope=ctx.project_id):
         raise HTTPException(status_code=404, detail="Board item not found")
     return {"ok": True}
