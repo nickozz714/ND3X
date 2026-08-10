@@ -133,7 +133,7 @@ enforcement-mechanisme (fase 4/6/7 + Teams v1).
   de v1-hardening; non-root wordt heroverwogen zodra er per-preset non-root
   images zijn (bv. met pre-installed toolchains).
 
-## Fase 5 (2026-08-08): Azure-login per container + RDP-onderzoek
+## Fase 5 (2026-08-08): Azure-login per container
 
 ### Azure-login doorgeven (GEBOUWD)
 `POST /playgrounds/{id}/az-login` geeft een az-sessie aan de container. Het
@@ -155,27 +155,9 @@ az-token-sync (pc van de gebruiker of een andere machine → playground óf ND3X
 zelf), met ondersteuning voor meerdere profielen — zodat token-sync een
 herbruikbare route wordt i.p.v. een handmatige actie.
 
-### Playground via RDP-sessie (ONDERZOEK — nog NIET bouwen)
-Vraag: soms vereist toegang een interactieve RDP-login; kan een playground
-daarachter draaien? Bevindingen/ontwerprichting:
-- **Twee heel verschillende dingen.** (a) De playground zelf via RDP bedienen
-  (grafische desktop i.p.v. terminal), of (b) de playground laten inloggen op
-  een EXTERNE Windows/RDP-host om daar bij data/tools te komen. (b) is wat de
-  use-case ("soms moeten we inloggen in een RDP-sessie voor toegang") suggereert.
-- **Voor (a)** zou de container een desktop + RDP/VNC-server moeten draaien
-  (xrdp of een Kasm/Guacamole-achtige stack) en de FE een web-RDP-client
-  (Apache Guacamole `guacd` + guacamole-client, of noVNC). Zwaar: extra
-  sidecar-container(s), veel geheugen, en het huidige harde beveiligingsmodel
-  (no-new-privileges, caps, geen host-mounts) moet opnieuw tegen het licht.
-- **Voor (b)** heeft de container een RDP-CLIENT nodig (`xfreerdp`) + credentials;
-  dan is dit eerder een credential-/token-doorgeefprobleem (zie de az-login- en
-  Transfer-aanpak hierboven) dan een nieuwe runtime. Interactieve MFA op de
-  RDP-host blijft het lastige punt.
-- **Voorstel volgorde als we dit oppakken:** eerst (b) met `xfreerdp` in een
-  Fabric/Windows-toolimage + credentialdoorgifte via het bestaande
-  secret-/Transfer-mechanisme (geen nieuwe infra). (a) pas als er echt een
-  grafische desktop nodig is; dan Guacamole als aparte, apart-beveiligde dienst
-  ontwerpen. Beide expliciet buiten de huidige scope gehouden.
+### Playground via RDP-sessie — GESCHRAPT (2026-08-10, Nick)
+RDP-toegang tot een playground is bewust van de roadmap gehaald. Geen
+implementatie; het aparte ontwerp-doc is verwijderd.
 
 ## Beveiligingsmodel — CORRECTIE (2026-08-08, Nick)
 
