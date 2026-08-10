@@ -123,6 +123,15 @@ class WorkflowRepository:
         workflow.deleted_at = datetime.utcnow()
         workflow.is_enabled = False
         workflow.updated_at = datetime.utcnow()
+        # Release the globally-UNIQUE name. Soft-deleted rows keep occupying the
+        # UNIQUE(name) slot, but the active-only checks (_unique_name / by_name)
+        # don't see them — so without this a delete permanently blocks recreating
+        # that name (e.g. the fixed-name "Board Runner"), which fails with an
+        # IntegrityError on the next create. Suffix with the id: unique + marks it
+        # deleted. Guard against double-suffixing on a repeated delete call.
+        _deleted_marker = f" #{workflow.id} (deleted)"
+        if not (workflow.name or "").endswith(_deleted_marker):
+            workflow.name = f"{workflow.name}{_deleted_marker}"
 
         self.db.commit()
         return True

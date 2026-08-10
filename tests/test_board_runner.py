@@ -308,3 +308,41 @@ def test_create_board_runner_template(monkeypatch):
         assert cop.config["execution"]["engine"] == "board_worker"
     finally:
         s2.close()
+
+
+# ── orchestrator-worker shell policy (regressie: E2E vond policy_denied) ──────
+def test_board_worker_shell_policy_requires_lab():
+    # Zonder lab: geen policy -> shell blijft fail-closed (geen host-shell).
+    assert WorkflowExecutor._board_worker_shell_policy(None) is None
+    assert WorkflowExecutor._board_worker_shell_policy("") is None
+    # Met lab: een auto-confirm policy voor de guarded shell.
+    pol = WorkflowExecutor._board_worker_shell_policy("lab-123")
+    assert pol["guarded_tools"]["system__shell_exec"]["auto_confirm"] is True
+
+
+def test_board_worker_shell_policy_allows_shell_in_lab():
+    # De geïnjecteerde policy laat een orchestrator-worker de shell draaien.
+    from services.assistants.orchestration.guarded_tool_policy import (
+        evaluate_workflow_guarded_tool_policy,
+    )
+    pol = WorkflowExecutor._board_worker_shell_policy("lab-123")
+    d = evaluate_workflow_guarded_tool_policy(
+        tool="system__shell_exec",
+        tool_args={"command": "echo hello > /workspace/e2e.txt"},
+        execution_policy=pol,
+    )
+    assert d.allowed is True and d.auto_confirmed is True
+
+
+def test_board_worker_without_policy_is_denied():
+    # Zonder policy (het oude gedrag) wordt de shell geweigerd — precies de
+    # 'missing guarded tool workflow policy' die de E2E-run blootlegde.
+    from services.assistants.orchestration.guarded_tool_policy import (
+        evaluate_workflow_guarded_tool_policy,
+    )
+    d = evaluate_workflow_guarded_tool_policy(
+        tool="system__shell_exec",
+        tool_args={"command": "echo hi"},
+        execution_policy={},  # board_worker op droeg geen execution_policy
+    )
+    assert d.allowed is False and d.reason == "missing guarded tool workflow policy"

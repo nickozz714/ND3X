@@ -3326,6 +3326,29 @@ class WorkflowExecutor:
         return messages
 
     @staticmethod
+    def _board_worker_shell_policy(playground_id: str | None) -> Dict[str, Any] | None:
+        """Execution policy that lets an ORCHESTRATOR-engine board worker run the
+        guarded shell tool — but ONLY inside a lab. Board work is autonomous, so
+        the guarded shell (system__shell_exec) must auto-confirm to be usable; the
+        lab container + data-egress-guard are the real safety boundary, so we scope
+        this to a bound playground. Without a lab we return None → the shell stays
+        denied (fail-closed), so a board worker can never auto-run host shell. A CLI
+        (claude_code) worker never needs this — it runs its own tool loop and does
+        not pass through the workflow guarded-tool policy."""
+        if not playground_id:
+            return None
+        return {
+            "guarded_tools": {
+                "system__shell_exec": {
+                    "auto_confirm": True,
+                    "on_denied": "fail",
+                    # Any command: the ephemeral lab + guard are the boundary.
+                    "allow": [{"operator": "regex", "value": ".*"}],
+                }
+            }
+        }
+
+    @staticmethod
     def _board_item_from_payload(input_payload: Dict[str, Any]) -> Dict[str, Any]:
         """The board item a Board Runner step works on. board_pull emits each item
         as the For-Each child's workflow input, so it arrives under
@@ -3535,6 +3558,19 @@ class WorkflowExecutor:
             _exec_cfg = {**_exec_cfg, "engine": _engine, "model": _resolved.get("model")}
             if _engine == "orchestrator" and _resolved.get("model"):
                 config = {**config, "model": _resolved["model"]}
+            # An orchestrator-engine worker reaches shell via the workflow guarded-
+            # tool policy; the board_worker op carries none, so shell would be
+            # denied ("missing guarded tool workflow policy") and the item stalls in
+            # 'doing'. Inject an auto-confirm shell policy — but only when the item
+            # runs in a lab (fail-closed on the host otherwise).
+            if _engine == "orchestrator":
+                _shell_policy = self._board_worker_shell_policy(_board_playground)
+                if _shell_policy is not None and not isinstance(config.get("execution_policy"), dict):
+                    config = {**config, "execution_policy": _shell_policy}
+                    # run_payload["_workflow_execution_policy"] was derived from
+                    # config ABOVE (before this branch), so it must be refreshed
+                    # here or the freshly-injected policy never reaches the runner.
+                    run_payload["_workflow_execution_policy"] = _shell_policy
             # Prepend the item context + the LLM-driven status contract so the
             # worker knows exactly what to do and MUST close the loop on the board.
             question = self._board_worker_question(input_payload, question)
