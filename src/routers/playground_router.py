@@ -114,6 +114,9 @@ async def create_playground(payload: Dict[str, Any], ctx=Depends(require_project
         ports=payload.get("ports"),
         data_guard=bool(payload.get("data_guard", True)),
         llm_guard=bool(payload.get("llm_guard", True)),
+        allowed_mcp=payload.get("allowed_mcp"),
+        allowed_tools=payload.get("allowed_tools"),
+        allowed_skills=payload.get("allowed_skills"),
         environment=(payload.get("environment") or "").strip() or None,
     )
 
@@ -130,6 +133,9 @@ async def update_playground(playground_id: str, payload: Dict[str, Any], ctx=Dep
         playground_id, project_id=_project_of(ctx),
         data_guard=payload.get("data_guard") if "data_guard" in payload else None,
         llm_guard=payload.get("llm_guard") if "llm_guard" in payload else None,
+        allowed_mcp=payload.get("allowed_mcp") if "allowed_mcp" in payload else None,
+        allowed_tools=payload.get("allowed_tools") if "allowed_tools" in payload else None,
+        allowed_skills=payload.get("allowed_skills") if "allowed_skills" in payload else None,
     )
 
 

@@ -111,6 +111,33 @@ def test_gateway_playground_bound_hides_external_mcp_tools(db):
     assert "system__shell_exec" not in bound
 
 
+def test_gateway_playground_allowlist_overrides_stripping(db, monkeypatch):
+    """Een per-playground allowlist (allowed_mcp/allowed_tools) laat externe MCP-
+    tools tóch toe, ondanks de standaard-uitkleding bij binding."""
+    import models.playground as pgm
+    pgm.Playground.__table__.create(bind=db.get_bind(), checkfirst=True)
+    ext = _server_typed(db, "Fabric", "stdio")
+    _tool(db, ext, "onelake_list_workspaces")
+    _tool(db, ext, "core_search-catalog")
+    from datetime import datetime
+    db.add(pgm.Playground(id="pg-allow", project_id="p1", name="P", status="running",
+                          image="python", volume_name="v", allow_network=True, ttl_hours=24,
+                          allowed_mcp=["fabric"], allowed_tools=[],
+                          created_at="2026-01-01", updated_at="2026-01-01"))
+    db.commit()
+    monkeypatch.setenv("ND3X_GATEWAY_PLAYGROUND", "pg-allow")
+
+    bound = {t.name for t in mcp_gateway._list_gateway_tools(db, playground_bound=True)}
+    # De hele Fabric-server is toegestaan → beide tools terug.
+    assert "onelake_list_workspaces" in bound and "core_search-catalog" in bound
+
+    # Nu alleen één specifieke tool toestaan.
+    p = db.get(pgm.Playground, "pg-allow")
+    p.allowed_mcp = []; p.allowed_tools = ["onelake_list_workspaces"]; db.commit()
+    bound2 = {t.name for t in mcp_gateway._list_gateway_tools(db, playground_bound=True)}
+    assert "onelake_list_workspaces" in bound2 and "core_search-catalog" not in bound2
+
+
 def test_tool_schema_normalization():
     assert mcp_gateway._tool_to_schema({"type": "object", "properties": {"a": {}}})["type"] == "object"
     # A bare properties dict is wrapped as an object schema.

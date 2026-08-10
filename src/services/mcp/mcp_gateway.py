@@ -133,6 +133,26 @@ def _selected_skills_from_env() -> Optional[set]:
     return {s.strip() for s in raw.split(",") if s.strip()}
 
 
+def _playground_allowlist(db) -> tuple[set, set]:
+    """Per-playground allowlist (ND3X_GATEWAY_PLAYGROUND): externe MCP-servers
+    (slugs) + tools (namen) die bij binding tóch zijn toegestaan. Leeg = default
+    (volledig uitgekleed)."""
+    pg_id = os.environ.get("ND3X_GATEWAY_PLAYGROUND")
+    if not pg_id:
+        return (set(), set())
+    try:
+        from models.playground import Playground
+        p = db.get(Playground, pg_id)
+        if p is None:
+            return (set(), set())
+        allow_mcp = {str(s).strip().lower() for s in (getattr(p, "allowed_mcp", None) or [])}
+        allow_tools = {str(t).strip() for t in (getattr(p, "allowed_tools", None) or [])}
+        return (allow_mcp, allow_tools)
+    except Exception as exc:  # noqa: BLE001 — allowlist mag de gateway nooit breken
+        log.warningx("gateway: allowlist lezen mislukt", error=str(exc))
+        return (set(), set())
+
+
 def _list_gateway_tools(db, selected_skills: Optional[set] = None,
                         playground_bound: bool = False) -> List[Any]:
     """Enabled DB tools whose server is enabled, minus the excluded web tools.
@@ -163,6 +183,8 @@ def _list_gateway_tools(db, selected_skills: Optional[set] = None,
             log.warningx("gateway: skill-scoping overslaan", error=str(exc))
             skill_scoped = {}
 
+    allow_mcp, allow_tools = _playground_allowlist(db) if playground_bound else (set(), set())
+
     tools = ToolRepository(db).get_all_with_relations(skip=0, limit=2000)
     out: List[Any] = []
     for t in tools:
@@ -172,10 +194,19 @@ def _list_gateway_tools(db, selected_skills: Optional[set] = None,
         if server is not None and not getattr(server, "is_enabled", True):
             continue
         # Playground-gebonden: geen EXTERNE host-side MCP-tools (Fabric e.d.) —
-        # die draaien met de host-identiteit en buiten de container/guard om.
+        # die draaien met de host-identiteit en buiten de container/guard om —
+        # TENZIJ ze via de per-playground allowlist expliciet zijn toegestaan.
         if playground_bound and server is not None \
                 and str(getattr(server, "server_type", "")).lower() in ("http", "sse", "stdio"):
-            continue
+            _slug = str(getattr(server, "slug", "") or "").lower()
+            _tname = (t.name or "").strip()
+            _server_ok = _slug in allow_mcp
+            _tool_ok = _tname in allow_tools
+            if not (_server_ok or _tool_ok):
+                continue
+            # Server toegestaan maar een tool-allowlist ingesteld → beperk tot die tools.
+            if _server_ok and allow_tools and _tname not in allow_tools:
+                continue
         name = (t.name or "").strip()
         if not name or name in _EXCLUDED_TOOL_NAMES:
             continue

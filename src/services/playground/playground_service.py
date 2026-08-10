@@ -173,6 +173,9 @@ class PlaygroundService:
         ports: Optional[List[int]] = None,
         data_guard: bool = True,
         llm_guard: bool = True,
+        allowed_mcp: Optional[List[str]] = None,
+        allowed_tools: Optional[List[str]] = None,
+        allowed_skills: Optional[List[str]] = None,
         environment: Optional[str] = None,
     ) -> Dict[str, Any]:
         name = (name or "").strip()
@@ -206,6 +209,9 @@ class PlaygroundService:
             ports=[int(x) for x in (ports or [])][:8],
             data_guard=bool(data_guard),
             llm_guard=bool(llm_guard),
+            allowed_mcp=[str(x) for x in (allowed_mcp or [])],
+            allowed_tools=[str(x) for x in (allowed_tools or [])],
+            allowed_skills=[str(x) for x in (allowed_skills or [])],
             created_at=now, updated_at=now,
         )
         self.db.add(p)
@@ -261,14 +267,24 @@ class PlaygroundService:
 
     async def update_settings(self, playground_id: str, *, project_id: Optional[str] = None,
                               data_guard: Optional[bool] = None,
-                              llm_guard: Optional[bool] = None) -> Dict[str, Any]:
-        """Wijzig de guard-vlaggen op een (ook lopende) playground. Zet llm_guard
-        aan, dan wordt het lokale guard-model best-effort geregeld."""
+                              llm_guard: Optional[bool] = None,
+                              allowed_mcp: Optional[List[str]] = None,
+                              allowed_tools: Optional[List[str]] = None,
+                              allowed_skills: Optional[List[str]] = None) -> Dict[str, Any]:
+        """Wijzig de guard-vlaggen + per-playground allowlist op een (ook lopende)
+        playground. Zet llm_guard aan, dan wordt het lokale guard-model best-effort
+        geregeld."""
         p = self.get(playground_id, project_id=project_id)
         if data_guard is not None:
             p.data_guard = bool(data_guard)
         if llm_guard is not None:
             p.llm_guard = bool(llm_guard)
+        if allowed_mcp is not None:
+            p.allowed_mcp = [str(x) for x in allowed_mcp]
+        if allowed_tools is not None:
+            p.allowed_tools = [str(x) for x in allowed_tools]
+        if allowed_skills is not None:
+            p.allowed_skills = [str(x) for x in allowed_skills]
         p.updated_at = _now_iso()
         self.db.commit()
         if llm_guard:
@@ -554,6 +570,9 @@ class PlaygroundService:
             "repos": p.repos or [], "ports": p.ports or [],
             "data_guard": bool(getattr(p, "data_guard", True)),
             "llm_guard": bool(getattr(p, "llm_guard", True)),
+            "allowed_mcp": list(getattr(p, "allowed_mcp", None) or []),
+            "allowed_tools": list(getattr(p, "allowed_tools", None) or []),
+            "allowed_skills": list(getattr(p, "allowed_skills", None) or []),
             "error": p.error,
             "created_by": p.created_by,
             "created_at": p.created_at, "updated_at": p.updated_at,

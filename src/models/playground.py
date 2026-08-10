@@ -49,6 +49,13 @@ class Playground(Base):
     # Spoor B: lokale-model-tweedecheck (data_guard_llm.py) bovenop de regels —
     # vangt de subtiele aggregatie-staart. Per playground, default AAN.
     llm_guard: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    # Per-playground ALLOWLIST: bij binding kleedt de gateway de CLI uit tot alleen
+    # ND3X-builtins + container-shell. Deze lijsten staan gericht EXTERNE MCP-servers
+    # (slugs), specifieke tools (namen) en skills (namen) tóch toe. Leeg = default
+    # (volledig uitgekleed). Tools horen bij hun MCP-server (server → tools).
+    allowed_mcp: Mapped[list] = mapped_column(JSON, nullable=True, default=list)
+    allowed_tools: Mapped[list] = mapped_column(JSON, nullable=True, default=list)
+    allowed_skills: Mapped[list] = mapped_column(JSON, nullable=True, default=list)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     created_at: Mapped[str] = mapped_column(String(64), nullable=False)
