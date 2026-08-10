@@ -133,24 +133,26 @@ def _selected_skills_from_env() -> Optional[set]:
     return {s.strip() for s in raw.split(",") if s.strip()}
 
 
-def _playground_allowlist(db) -> tuple[set, set]:
+def _playground_allowlist(db) -> tuple[set, set, set]:
     """Per-playground allowlist (ND3X_GATEWAY_PLAYGROUND): externe MCP-servers
-    (slugs) + tools (namen) die bij binding tóch zijn toegestaan. Leeg = default
-    (volledig uitgekleed)."""
+    (slugs) + tools (namen) die bij binding tóch zijn toegestaan, plus de skills
+    (namen) waartoe deze lab is beperkt. Leeg = default (mcp/tools: volledig
+    uitgekleed; skills: geen extra restrictie bovenop de turn-selectie)."""
     pg_id = os.environ.get("ND3X_GATEWAY_PLAYGROUND")
     if not pg_id:
-        return (set(), set())
+        return (set(), set(), set())
     try:
         from models.playground import Playground
         p = db.get(Playground, pg_id)
         if p is None:
-            return (set(), set())
+            return (set(), set(), set())
         allow_mcp = {str(s).strip().lower() for s in (getattr(p, "allowed_mcp", None) or [])}
         allow_tools = {str(t).strip() for t in (getattr(p, "allowed_tools", None) or [])}
-        return (allow_mcp, allow_tools)
+        allow_skills = {str(s).strip() for s in (getattr(p, "allowed_skills", None) or [])}
+        return (allow_mcp, allow_tools, allow_skills)
     except Exception as exc:  # noqa: BLE001 — allowlist mag de gateway nooit breken
         log.warningx("gateway: allowlist lezen mislukt", error=str(exc))
-        return (set(), set())
+        return (set(), set(), set())
 
 
 def _list_gateway_tools(db, selected_skills: Optional[set] = None,
@@ -175,15 +177,23 @@ def _list_gateway_tools(db, selected_skills: Optional[set] = None,
     from services.mcp.tool_execution_service import ToolExecutionService  # noqa: F401
     from repository.tool_repository import ToolRepository
 
+    allow_mcp, allow_tools, allow_skills = (
+        _playground_allowlist(db) if playground_bound else (set(), set(), set()))
+
+    # Per-lab skill-restrictie: beperk de turn-skills tot wat deze lab toestaat.
+    # Leeg allow_skills = geen extra restrictie (turn-selectie blijft leidend).
+    effective_skills = selected_skills
+    if playground_bound and allow_skills:
+        effective_skills = (set(allow_skills) if selected_skills is None
+                            else set(selected_skills) & set(allow_skills))
+
     skill_scoped: Dict[int, set] = {}
-    if selected_skills is not None:
+    if effective_skills is not None:
         try:
             skill_scoped = _skill_scoped_tool_ids(db)
         except Exception as exc:  # noqa: BLE001 — filtering must never break the gateway
             log.warningx("gateway: skill-scoping overslaan", error=str(exc))
             skill_scoped = {}
-
-    allow_mcp, allow_tools = _playground_allowlist(db) if playground_bound else (set(), set())
 
     tools = ToolRepository(db).get_all_with_relations(skip=0, limit=2000)
     out: List[Any] = []
@@ -214,10 +224,10 @@ def _list_gateway_tools(db, selected_skills: Optional[set] = None,
         # (build_server) — de DB-variant hier zou host-side draaien.
         if playground_bound and name == "system__shell_exec":
             continue
-        if selected_skills is not None:
+        if effective_skills is not None:
             linked = skill_scoped.get(t.id)
-            if linked and not (linked & selected_skills):
-                continue  # skill-scoped tool whose skills weren't selected
+            if linked and not (linked & effective_skills):
+                continue  # skill-scoped tool whose skills weren't selected/allowed
         tool_id = t.id
         server_name = getattr(server, "name", None)
 

@@ -216,6 +216,38 @@ def test_gateway_disabled_link_or_skill_means_always_on(db):
     assert {"tool_disabled_link", "tool_disabled_skill"} <= names
 
 
+def test_gateway_playground_restricts_skills(db, monkeypatch):
+    """Per-lab allowed_skills beperkt de turn-skills: alleen tools van toegestane
+    skills komen door; leeg allowed_skills = geen extra restrictie."""
+    import models.playground as pgm
+    pgm.Playground.__table__.create(bind=db.get_bind(), checkfirst=True)
+    srv = _server_typed(db, "Builtins", "builtin")  # builtin → overleeft binding
+    _tool(db, srv, "board_pull")
+    t_wf = _tool(db, srv, "workflow__generate")
+    t_tr = _tool(db, srv, "transfer_create_route")
+    _link(db, _skill(db, "workflow_building"), t_wf)
+    _link(db, _skill(db, "transfer_route_building"), t_tr)
+    db.add(pgm.Playground(id="pg-skill", project_id="p1", name="P", status="running",
+                          image="python", volume_name="v", allow_network=True, ttl_hours=24,
+                          allowed_skills=["workflow_building"],
+                          created_at="2026-01-01", updated_at="2026-01-01"))
+    db.commit()
+    monkeypatch.setenv("ND3X_GATEWAY_PLAYGROUND", "pg-skill")
+
+    # De turn selecteert BEIDE skills; de lab staat alleen workflow_building toe.
+    names = {t.name for t in mcp_gateway._list_gateway_tools(
+        db, {"workflow_building", "transfer_route_building"}, playground_bound=True)}
+    assert "board_pull" in names                     # ongelinkt → altijd
+    assert "workflow__generate" in names             # toegestane skill
+    assert "transfer_create_route" not in names      # niet-toegestane skill geblokkeerd
+
+    # Leeg allowed_skills → geen extra restrictie (turn-selectie blijft leidend).
+    p = db.get(pgm.Playground, "pg-skill"); p.allowed_skills = []; db.commit()
+    names2 = {t.name for t in mcp_gateway._list_gateway_tools(
+        db, {"workflow_building", "transfer_route_building"}, playground_bound=True)}
+    assert {"workflow__generate", "transfer_create_route"} <= names2
+
+
 def test_selected_skills_env_parsing(monkeypatch):
     monkeypatch.delenv("ND3X_GATEWAY_SKILLS", raising=False)
     assert mcp_gateway._selected_skills_from_env() is None      # absent → no filtering
