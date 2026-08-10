@@ -1363,6 +1363,10 @@ class WorkflowExecutor:
                     context["operation_statuses"][op.id] = "failed"
                     context["operation_outputs"][op.id] = {"error": str(result)}
 
+                    # A failed Board Runner worker leaves its item claimed in 'doing';
+                    # force it to 'blocked' so it never strands (best-effort, no raise).
+                    self._reconcile_board_worker_failure(op, context, result)
+
                     follow_up = op.on_failure_follow_up
 
                     if not follow_up:
@@ -3347,6 +3351,38 @@ class WorkflowExecutor:
                 }
             }
         }
+
+    def _reconcile_board_worker_failure(self, operation: Any, context: Dict[str, Any], error: Any) -> None:
+        """A Board Runner worker op that fails leaves its item STRANDED: board_pull
+        claimed it to 'doing', but the worker never closed it — the done/blocked
+        status contract is only prompt-enforced, so a crash/max-turns/policy denial
+        leaves the item stuck in 'doing' forever. Force it to 'blocked' with the
+        error so it can never stall. Best-effort: must never raise and mask the real
+        failure. No-op for non-board ops and for items the worker already closed."""
+        try:
+            cfg = getattr(operation, "config", None) or {}
+            exec_cfg = cfg.get("execution") if isinstance(cfg.get("execution"), dict) else {}
+            if str(exec_cfg.get("engine") or "").strip().lower() != "board_worker":
+                return
+            item = self._board_item_from_payload(context.get("input") or {})
+            item_id = item.get("board_item_id")
+            if not item_id:
+                return
+            from db.database import SessionLocal
+            from services.board_service import BoardService
+            with SessionLocal() as db:
+                svc = BoardService(db)
+                cur = svc.get_item(int(item_id))
+                if cur is None or getattr(cur, "status", None) != "doing":
+                    return  # worker already closed it (done/blocked) — leave as is
+                reason = (str(error) or "").strip().replace("\n", " ")[:400] or "worker failed"
+                svc.move_item(int(item_id), "blocked", actor="agent",
+                              result=f"[Board Runner] worker faalde; automatisch geblokkeerd: {reason}")
+                log.warningx("Board item na worker-failure geforceerd naar 'blocked'",
+                             board_item_id=item_id, operation_id=getattr(operation, "id", None))
+        except Exception:
+            log.warningx("Board item reconcile-on-failure faalde (genegeerd)",
+                         operation_id=getattr(operation, "id", None))
 
     @staticmethod
     def _board_item_from_payload(input_payload: Dict[str, Any]) -> Dict[str, Any]:

@@ -346,3 +346,56 @@ def test_board_worker_without_policy_is_denied():
         execution_policy={},  # board_worker op droeg geen execution_policy
     )
     assert d.allowed is False and d.reason == "missing guarded tool workflow policy"
+
+
+# ── gestrande 'doing' reconcile (E2E-vondst: gefaalde worker liet item hangen) ─
+def _seed_item(status):
+    engine = create_engine("sqlite:///:memory:")
+    bm.BoardItem.__table__.create(bind=engine)
+    Session = sessionmaker(bind=engine)
+    s = Session()
+    svc = BoardService(s)
+    item = svc.create_item(BoardItemCreate(title="stuck"), actor="agent")
+    svc.move_item(item.id, status, actor="agent")
+    item_id = item.id
+    s.close()
+    return Session, item_id
+
+
+def test_reconcile_forces_stranded_doing_item_to_blocked(monkeypatch):
+    Session, item_id = _seed_item("doing")
+    monkeypatch.setattr("db.database.SessionLocal", Session)
+
+    ex = WorkflowExecutor.__new__(WorkflowExecutor)
+    op = SimpleNamespace(id=1, config={"execution": {"engine": "board_worker"}})
+    ex._reconcile_board_worker_failure(op, {"input": {"board_item_id": item_id}},
+                                       RuntimeError("boom: policy_denied"))
+
+    s = Session()
+    got = BoardService(s).get_item(item_id)
+    assert got.status == "blocked"
+    assert "worker faalde" in (got.result or "")
+    s.close()
+
+
+def test_reconcile_is_noop_for_nonboard_op_and_closed_item(monkeypatch):
+    # Non-board op: laat het item met rust, ook al staat het op 'doing'.
+    Session, doing_id = _seed_item("doing")
+    monkeypatch.setattr("db.database.SessionLocal", Session)
+    ex = WorkflowExecutor.__new__(WorkflowExecutor)
+    ex._reconcile_board_worker_failure(
+        SimpleNamespace(id=2, config={"execution": {"engine": "orchestrator"}}),
+        {"input": {"board_item_id": doing_id}}, RuntimeError("x"))
+    s = Session()
+    assert BoardService(s).get_item(doing_id).status == "doing"
+    s.close()
+
+    # Board op maar het item is al gesloten (done): niet overschrijven.
+    Session2, done_id = _seed_item("done")
+    monkeypatch.setattr("db.database.SessionLocal", Session2)
+    ex._reconcile_board_worker_failure(
+        SimpleNamespace(id=3, config={"execution": {"engine": "board_worker"}}),
+        {"input": {"board_item_id": done_id}}, RuntimeError("x"))
+    s = Session2()
+    assert BoardService(s).get_item(done_id).status == "done"
+    s.close()
