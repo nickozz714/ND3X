@@ -42,6 +42,52 @@ def list_playgrounds(ctx=Depends(require_project), db: Session = Depends(get_db)
     return _service(db).list_for_project(_project_of(ctx))
 
 
+@router.get("/{playground_id}/guard-audit")
+async def lab_guard_audit(
+    playground_id: str,
+    limit: int = Query(default=200, ge=1, le=2000),
+    format: str = Query(default="json"),
+    ctx=Depends(require_project),
+    db: Session = Depends(get_db),
+):
+    """Auditbare Data Guard <-> lab I/O-log voor deze lab: per exec wát het LLM
+    naar de lab stuurde (command) en wat de guard doorliet vs achterhield (naar de
+    trusted sink). JSON, of ``format=csv`` voor een exporteerbaar bestand. De lab
+    moet in het actieve project vallen (anders 404) — zo blijft de audit tenant-
+    gescoped."""
+    await _service(db).detail(playground_id, project_id=_project_of(ctx))
+    from models.audit import AuditTraceEvent
+    rows = (
+        db.query(AuditTraceEvent)
+        .filter(AuditTraceEvent.type == "lab_guard_exec")
+        .filter(AuditTraceEvent.data_json.like(f"%{playground_id}%"))
+        .order_by(AuditTraceEvent.ts.desc())
+        .limit(limit)
+        .all()
+    )
+    items = [r.to_dict() for r in rows]
+    if format == "csv":
+        import csv
+        import io
+        from fastapi import Response
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        w.writerow(["ts", "level", "blocked", "gov_class", "provenance", "tainted",
+                    "exit_code", "command", "guard_reason", "data_sink",
+                    "model_output_bytes", "raw_output_bytes"])
+        for it in items:
+            d = it.get("data") or {}
+            f = d.get("guard_facts") or {}
+            w.writerow([it.get("ts"), it.get("level"), d.get("blocked"),
+                        f.get("gov_class"), f.get("provenance"), f.get("tainted"),
+                        d.get("exit_code"), d.get("command"), d.get("guard_reason"),
+                        d.get("data_sink"), d.get("model_output_bytes"),
+                        d.get("raw_output_bytes")])
+        return Response(content=buf.getvalue(), media_type="text/csv", headers={
+            "Content-Disposition": f'attachment; filename="lab-guard-audit-{playground_id}.csv"'})
+    return {"playground_id": playground_id, "total": len(items), "items": items}
+
+
 @router.get("/images")
 async def list_images(ctx=Depends(require_project), db: Session = Depends(get_db)):
     """Beschikbare omgevingen voor de aanmaak-dialoog: presets met rolling tags

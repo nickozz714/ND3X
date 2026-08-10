@@ -206,7 +206,9 @@ class BuiltinMCPClient:
                     from services.playground.data_guard import GUARD_MESSAGE
                     reason = verdict.get("reason") or "lokaal model: vertrouwelijke data"
                     guarded = {**result, "output": GUARD_MESSAGE.format(reason=reason),
-                               "guarded": True, "guard_reason": reason}
+                               "guarded": True, "guard_reason": reason,
+                               "guard_facts": {**(guarded.get("guard_facts") or {}),
+                                               "llm_blocked": True, "llm_reason": reason}}
             # Twee-kanaal / trusted sink: is er output tegengehouden voor het model,
             # dan blijft de VOLLEDIGE uitkomst wél beschikbaar voor de GEBRUIKER —
             # weggeschreven naar een bestand in de playground (blijft in de container,
@@ -227,6 +229,44 @@ class BuiltinMCPClient:
                     except Exception as werr:  # noqa: BLE001 — sink is best-effort
                         log.warningx("Trusted-sink schrijven mislukt", error=str(werr)[:200])
                         data_sink = None
+            # Audit-log (auditbaar, admin-only): leg per exec vast wat het LLM naar
+            # de lab stuurde (command) én wat de guard naar het LLM liet vs
+            # achterhield. De audit-store is niet model-zichtbaar, dus dit lekt geen
+            # klantdata; best-effort — mag de exec nooit breken.
+            try:
+                import time as _time
+                from services.builtin.tools.background_tasks import current_run_thread
+                from services.audit_service import AuditService
+                _blocked = bool(guarded.get("guarded"))
+                _model_out = guarded.get("output") or ""
+                _facts = guarded.get("guard_facts") or {}
+                _thread = current_run_thread.get() or f"lab-{playground_id}"
+                _now = _time.time()
+                AuditService().append_event(
+                    thread_id=_thread, turn_id=0, seq=int((_now % 1) * 1_000_000),
+                    type="lab_guard_exec",
+                    level="warn" if _blocked else "info",
+                    summary=(f"lab {'BLOCKED' if _blocked else 'allowed'} "
+                             f"[{_facts.get('gov_class', '?')}]: {command[:80]}"),
+                    data={
+                        "playground_id": playground_id,
+                        "org_id": getattr(p, "org_id", None),
+                        "project_id": getattr(p, "project_id", None),
+                        "guard_enabled": guard_on,
+                        "command": command,                        # LLM -> lab
+                        "exit_code": result.get("exit_code"),
+                        "blocked": _blocked,
+                        "guard_reason": guarded.get("guard_reason"),
+                        "guard_facts": _facts,                     # provenance/class/taint/bytes
+                        "data_sink": data_sink,                    # pointer naar achtergehouden output
+                        "model_output_bytes": len(_model_out),     # Guard -> LLM (grootte)
+                        "model_output_preview": _model_out[:2000], # Guard -> LLM (preview)
+                        "raw_output_bytes": len(result.get("output") or ""),
+                    },
+                    ts=_now,
+                )
+            except Exception as _aerr:  # noqa: BLE001 — audit mag exec nooit breken
+                log.warningx("Lab guard-audit schrijven mislukt", error=str(_aerr)[:200])
             # Zelfde vorm als de host-executor zodat de agent niets merkt.
             return {
                 "stdout": guarded.get("output") or "",

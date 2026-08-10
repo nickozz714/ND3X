@@ -74,6 +74,30 @@ def test_planner_policy_mentions_key_rules():
     assert "value_counts" in PLANNER_POLICY
 
 
+# ── audit-facts (Fase 1: auditbare guard-beslissing per exec) ────────────────
+def test_guard_output_carries_audit_facts():
+    # Telling-veilig → doorgelaten, met facts voor de audit-log.
+    r = dg.guard_playground_output({"output": "version,rows\n0,25", "exit_code": 0},
+                                   enabled=True, command="DESCRIBE HISTORY dbo.parcel",
+                                   playground_id=None)
+    assert not r.get("guarded")
+    assert r["guard_facts"]["gov_class"] == "counting_safe"
+    assert "provenance" in r["guard_facts"] and "output_bytes" in r["guard_facts"]
+
+    # Waarde-onthullend → geblokkeerd, met facts + reden.
+    r2 = dg.guard_playground_output({"output": "PostNL 11\nDHL 7", "exit_code": 0},
+                                    enabled=True,
+                                    command="SELECT carrier, COUNT(*) FROM parcel GROUP BY carrier",
+                                    playground_id=None)
+    assert r2.get("guarded") is True
+    assert r2["guard_facts"]["gov_class"] == "value_revealing"
+
+    # Guard uit → geen facts (audit legt 'guard_enabled' apart vast).
+    r3 = dg.guard_playground_output({"output": "x", "exit_code": 0}, enabled=False,
+                                    command="SELECT * FROM parcel", playground_id=None)
+    assert "guard_facts" not in r3
+
+
 # ---------------------------------------------------------- false-positive regressies (run 3)
 def test_describe_with_print_row_is_safe():
     # DESCRIBE doorlopen met print(r[...]) is metadata → telling-veilig (was FP).

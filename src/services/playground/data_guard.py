@@ -287,6 +287,17 @@ def guard_playground_output(result: Dict[str, Any], *, enabled: bool,
         except Exception:  # noqa: BLE001 — taint mag de guard nooit breken
             pass
 
+    # Beslissingsfeiten voor de audit-log (stromen NIET naar het model: de mcp-
+    # client leest alleen output/exit_code/guarded/guard_reason). Zo is per exec
+    # traceerbaar wát de guard besloot en waarom.
+    facts = {
+        "gov_class": gov_class,
+        "gov_reason": gov_reason,
+        "provenance": provenance,
+        "tainted": tainted,
+        "output_bytes": len(text),
+    }
+
     # Waarde-onthullende query: deterministisch blokkeren (route naar de gebruiker).
     if gov_class == "value_revealing":
         return {
@@ -294,6 +305,7 @@ def guard_playground_output(result: Dict[str, Any], *, enabled: bool,
             "output": GUARD_MESSAGE.format(reason=f"waarde-onthullende query ({gov_reason})"),
             "guarded": True,
             "guard_reason": f"value_revealing: {gov_reason}",
+            "guard_facts": facts,
         }
 
     verdict = inspect_output(text, provenance=provenance, tainted=tainted)
@@ -303,8 +315,9 @@ def guard_playground_output(result: Dict[str, Any], *, enabled: bool,
             "output": GUARD_MESSAGE.format(reason=verdict["reason"]),
             "guarded": True,
             "guard_reason": verdict["reason"],
+            "guard_facts": {**facts, "verdict_reason": verdict["reason"]},
         }
     if len(text) > MAX_EGRESS_CHARS:
         return {**result, "output": text[:MAX_EGRESS_CHARS] + "\n… [afgekapt door data-guard]",
-                "truncated": True}
-    return result
+                "truncated": True, "guard_facts": {**facts, "egress_truncated": True}}
+    return {**result, "guard_facts": facts}
