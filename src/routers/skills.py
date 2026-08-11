@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
-from authentication.dependencies import require_user, require_admin_user
+from authentication.dependencies import require_user, require_admin_user, require_org, require_project
 from services.authz_service import assert_expert_role, user_has_role
 from sqlalchemy.orm import Session
 
@@ -32,12 +32,28 @@ def list_skills(
     limit: int = 100,
     include_disabled: bool = Query(True),
     db: Session = Depends(get_db),
+    ctx=Depends(require_project),
 ):
     return SkillService(db).get_all(
         skip=skip,
         limit=limit,
         include_disabled=include_disabled,
+        org_id=ctx.org_id,
+        project_id=ctx.project_id,
     )
+
+
+
+
+def _assert_skill_manageable(db: Session, ctx, skill_id: int) -> None:
+    """Schrijf-gate (fase 6/7): admins beheren alles; leden alleen projecteigen
+    skills van hun actieve project. Org-brede skills zijn voor leden read-only."""
+    from models.skill import Skill
+    from services.tenancy_service import assert_asset_manageable
+    row = db.get(Skill, skill_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Skill niet gevonden")
+    assert_asset_manageable(ctx, row.project_id, what="skills")
 
 
 @router.post("/generate")
@@ -124,25 +140,31 @@ def delete_skill_file(
     assert_expert_role(user)
     return SkillFileService(db).delete_skill_file(skill_id, file_id)
 
-@router.get("/{skill_id}", response_model=SkillRead)
-def get_skill(
-    skill_id: int,
-    db: Session = Depends(get_db),
-):
-    return SkillService(db).get_by_id(skill_id)
-
+# NB: het literale pad /full MOET vóór /{skill_id} geregistreerd staan —
+# anders matcht FastAPI "full" als skill_id en faalt de lijst met een 422.
 @router.get("/full", response_model=list[SkillWithRelations])
 def list_skills_with_relations(
     skip: int = 0,
     limit: int = 100,
     include_disabled: bool = Query(True),
     db: Session = Depends(get_db),
+    ctx=Depends(require_project),
 ):
     return SkillService(db).get_all_with_relations(
         skip=skip,
         limit=limit,
         include_disabled=include_disabled,
+        org_id=ctx.org_id,
+        project_id=ctx.project_id,
     )
+
+
+@router.get("/{skill_id}", response_model=SkillRead)
+def get_skill(
+    skill_id: int,
+    db: Session = Depends(get_db),
+):
+    return SkillService(db).get_by_id(skill_id)
 
 
 @router.get("/{skill_id}/full", response_model=SkillWithRelations)
@@ -173,8 +195,16 @@ def create_skill(
     data: SkillCreate,
     db: Session = Depends(get_db),
     user=Depends(require_user),
+    ctx=Depends(require_project),
 ):
-    return SkillService(db).create(data, user=user)
+    # Scope-keuze: "project" (default) = projecteigen; "organisation" =
+    # org-breed aanbod (alleen admins).
+    scope = (getattr(data, "scope", None) or "project").lower()
+    if scope == "organisation":
+        if ctx.org_role not in ("owner", "admin"):
+            raise HTTPException(status_code=403, detail="Alleen admins maken organisatie-brede skills")
+        return SkillService(db).create(data, user=user, project_id=None)
+    return SkillService(db).create(data, user=user, project_id=ctx.project_id)
 
 
 @router.post("/import-markdown", response_model=SkillRead)
@@ -192,7 +222,9 @@ def update_skill(
     data: SkillUpdate,
     db: Session = Depends(get_db),
     user=Depends(require_user),
+    ctx=Depends(require_project),
 ):
+    _assert_skill_manageable(db, ctx, skill_id)
     return SkillService(db).update(skill_id, data, user=user)
 
 
@@ -212,12 +244,55 @@ def set_skill_enabled(
     return SkillService(db).update(skill_id, SkillUpdate(is_enabled=body.enabled), user=user)
 
 
+@router.post("/{skill_id}/promote", response_model=SkillRead)
+def promote_skill_to_org(
+    skill_id: int,
+    db: Session = Depends(get_db),
+    user=Depends(require_admin_user),
+):
+    """Promoveer een PROJECTEIGEN skill naar organisatieniveau (admin) zodat
+    hij centraal beschikbaar wordt. Dependency-check: alle gekoppelde tools
+    moeten org-breed zijn (hun MCP-server eerst promoveren) — anders zou de
+    skill elders verwijzen naar tools die daar niet bestaan."""
+    from models.mcp_server import MCPServer
+    from models.skill import Skill
+    from models.skill_tool import SkillTool
+    from models.tool import Tool
+
+    skill = db.get(Skill, skill_id)
+    if skill is None:
+        raise HTTPException(status_code=404, detail="Skill niet gevonden")
+    if skill.project_id is None:
+        raise HTTPException(status_code=400, detail="Skill is al organisatie-breed")
+
+    blockers = (
+        db.query(MCPServer.name)
+        .join(Tool, Tool.mcp_server_id == MCPServer.id)
+        .join(SkillTool, SkillTool.tool_id == Tool.id)
+        .filter(SkillTool.skill_id == skill_id, MCPServer.project_id.isnot(None))
+        .distinct()
+        .all()
+    )
+    if blockers:
+        names = ", ".join(sorted(b[0] for b in blockers))
+        raise HTTPException(
+            status_code=400,
+            detail=f"Skill gebruikt tools van projecteigen MCP-server(s): {names} — promoveer die eerst naar de organisatie",
+        )
+    skill.project_id = None
+    db.commit()
+    db.refresh(skill)
+    return skill
+
+
 @router.delete("/{skill_id}")
 def delete_skill(
     skill_id: int,
     db: Session = Depends(get_db),
     user=Depends(require_user),
+    ctx=Depends(require_project),
 ):
+    _assert_skill_manageable(db, ctx, skill_id)
     return SkillService(db).delete(skill_id, user=user)
 
 
@@ -230,7 +305,10 @@ def bulk_delete_skills(
     body: _BulkDeleteIn,
     db: Session = Depends(get_db),
     user=Depends(require_user),
+    ctx=Depends(require_project),
 ):
+    for sid in body.ids:
+        _assert_skill_manageable(db, ctx, sid)
     """Delete several skills at once. Best-effort per id: protected/missing skills
     are reported as failed without aborting the rest."""
     return SkillService(db).bulk_delete(body.ids, user=user)
@@ -242,7 +320,9 @@ def link_tool_to_skill(
     data: SkillToolLinkRequest,
     db: Session = Depends(get_db),
     user=Depends(require_user),
+    ctx=Depends(require_project),
 ):
+    _assert_skill_manageable(db, ctx, skill_id)
     return SkillService(db).link_tool_to_skill(
         skill_id=skill_id,
         tool_id=data.tool_id,
@@ -256,7 +336,9 @@ def unlink_tool_from_skill(
     tool_id: int,
     db: Session = Depends(get_db),
     user=Depends(require_user),
+    ctx=Depends(require_project),
 ):
+    _assert_skill_manageable(db, ctx, skill_id)
     return SkillService(db).unlink_tool_from_skill(
         skill_id=skill_id,
         tool_id=tool_id,

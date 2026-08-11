@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Dict, Optional
 
+from sqlalchemy import or_
 from sqlalchemy.orm import Session, joinedload
 
 from models.workflow import Workflow, WorkflowOperation
@@ -13,8 +14,18 @@ class WorkflowRepository:
     def __init__(self, db: Session):
         self.db = db
 
-    def get_all(self, skip: int = 0, limit: int = 100, include_disabled: bool = True):
+    def get_all(self, skip: int = 0, limit: int = 100, include_disabled: bool = True,
+                org_id: int | None = None, project_id: str | None = None):
         q = self.db.query(Workflow).filter(Workflow.deleted_at.is_(None))
+        # Phase 6 (project = workspace): a chosen project sees ONLY its own
+        # workflows; no active project shows the org-shared ones (NULL).
+        if project_id:
+            q = q.filter(Workflow.project_id == project_id)
+        else:
+            q = q.filter(Workflow.project_id.is_(None))
+        if org_id is not None:
+            # Tenancy: this org's workflows; NULL = shared/legacy stays visible.
+            q = q.filter(or_(Workflow.org_id == org_id, Workflow.org_id.is_(None)))
         if not include_disabled:
             q = q.filter(Workflow.is_enabled.is_(True))
         return q.order_by(Workflow.name.asc()).offset(skip).limit(limit).all()
@@ -52,13 +63,16 @@ class WorkflowRepository:
             .all()
         )
 
-    def create(self, data: WorkflowCreate) -> Workflow:
+    def create(self, data: WorkflowCreate, *, org_id: int | None = None,
+               project_id: str | None = None) -> Workflow:
         workflow = Workflow(
             name=data.name,
             description=data.description,
             input_schema=data.input_schema or {},
             schedule_cron=data.schedule_cron,
             is_enabled=data.is_enabled,
+            org_id=org_id,
+            project_id=project_id,
             created_at=datetime.utcnow(),
             updated_at=datetime.utcnow(),
         )
@@ -109,6 +123,15 @@ class WorkflowRepository:
         workflow.deleted_at = datetime.utcnow()
         workflow.is_enabled = False
         workflow.updated_at = datetime.utcnow()
+        # Release the globally-UNIQUE name. Soft-deleted rows keep occupying the
+        # UNIQUE(name) slot, but the active-only checks (_unique_name / by_name)
+        # don't see them — so without this a delete permanently blocks recreating
+        # that name (e.g. the fixed-name "Board Runner"), which fails with an
+        # IntegrityError on the next create. Suffix with the id: unique + marks it
+        # deleted. Guard against double-suffixing on a repeated delete call.
+        _deleted_marker = f" #{workflow.id} (deleted)"
+        if not (workflow.name or "").endswith(_deleted_marker):
+            workflow.name = f"{workflow.name}{_deleted_marker}"
 
         self.db.commit()
         return True

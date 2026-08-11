@@ -22,6 +22,7 @@ class AssistantThreadService:
         project_id: Optional[str] = None,
         title: Optional[str] = None,
         metadata_: Optional[Dict[str, Any]] = None,
+        org_id: Optional[int] = None,
     ) -> Dict[str, Any]:
         if project_id:
             project = await self.project_repository.get(project_id)
@@ -33,11 +34,34 @@ class AssistantThreadService:
             project_id=project_id,
             title=title,
             metadata_=metadata_,
+            org_id=org_id,
         )
 
     async def get_thread(self, thread_id: str) -> Dict[str, Any]:
         item = await self.repository.get_thread(thread_id)
         if not item:
+            raise HTTPException(status_code=404, detail="Thread not found")
+        return item
+
+    async def assert_thread_visible(
+        self, thread_id: str, *, org_id: Optional[int] = None, project_id: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Tenant guard for by-id thread endpoints. A thread is only reachable
+        within the caller's active tenant scope — mirrors list_threads (org match,
+        NULL org = legacy/shared; active project match, NULL project only when no
+        active project). A cross-project/cross-org id resolves to 404, closing the
+        by-id thread leak. Returns the thread dict so callers can reuse it."""
+        item = await self.repository.get_thread(thread_id)
+        if not item:
+            raise HTTPException(status_code=404, detail="Thread not found")
+        t_org = item.get("org_id")
+        if org_id is not None and t_org is not None and t_org != org_id:
+            raise HTTPException(status_code=404, detail="Thread not found")
+        t_proj = item.get("project_id")
+        if project_id:
+            if t_proj != project_id:
+                raise HTTPException(status_code=404, detail="Thread not found")
+        elif t_proj is not None:
             raise HTTPException(status_code=404, detail="Thread not found")
         return item
 
@@ -48,12 +72,14 @@ class AssistantThreadService:
         include_archived: bool = False,
         limit: int = 50,
         offset: int = 0,
+        org_id: Optional[int] = None,
     ) -> Dict[str, Any]:
         return await self.repository.list_threads(
             project_id=project_id,
             include_archived=include_archived,
             limit=limit,
             offset=offset,
+            org_id=org_id,
         )
 
     async def add_user_message(
@@ -156,11 +182,50 @@ class AssistantThreadService:
         else:
             project_id = None
 
+        category_id = data.get("category_id") if "category_id" in data else None
+        if category_id:
+            # A category is project-local: it must belong to the thread's
+            # (possibly newly set) project.
+            from repository.thread_category_repository import ThreadCategoryRepository
+            cat = await ThreadCategoryRepository().get(category_id)
+            if not cat:
+                raise HTTPException(status_code=404, detail="Category not found")
+            target_project = project_id if "project_id" in data else None
+            if target_project is None:
+                current = await self.repository.get_thread(thread_id)
+                target_project = (current or {}).get("project_id")
+            if cat["project_id"] != target_project:
+                raise HTTPException(status_code=400, detail="Category belongs to another project")
+
+        playground_id = data.get("playground_id") if "playground_id" in data else None
+        if playground_id:
+            # Fase 2: binding = harde uitvoeringscontext. De playground moet
+            # bestaan en bij het project van de thread horen.
+            from db.database import SessionLocal as _SL
+            from models.playground import Playground as _PG
+            _db = _SL()
+            try:
+                pg = _db.get(_PG, str(playground_id))
+                if not pg:
+                    raise HTTPException(status_code=404, detail="Playground not found")
+                current = await self.repository.get_thread(thread_id)
+                thread_project = (project_id if "project_id" in data
+                                  else (current or {}).get("project_id"))
+                if thread_project and pg.project_id != thread_project:
+                    raise HTTPException(status_code=400,
+                                        detail="Playground hoort bij een ander project")
+            finally:
+                _db.close()
+
         item = await self.repository.update_thread(
             thread_id=thread_id,
             title=data.get("title") if "title" in data else None,
             project_id=project_id,
             project_id_provided=("project_id" in data),
+            category_id=category_id,
+            category_id_provided=("category_id" in data),
+            playground_id=playground_id,
+            playground_id_provided=("playground_id" in data),
             status=data.get("status") if "status" in data else None,
             is_archived=data.get("is_archived") if "is_archived" in data else None,
             metadata_=data.get("metadata") or data.get("metadata_") if ("metadata" in data or "metadata_" in data) else None,

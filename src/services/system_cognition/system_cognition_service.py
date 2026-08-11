@@ -378,10 +378,13 @@ class SystemCognitionService:
                 "project_id": project_id,
             }
 
+        # Thread scope keeps its retrieval semantics (only surfaced in the own
+        # thread), but records the ORIGIN project so the cognition GUI can show
+        # a project's memories and moves/attribution stay possible (phase 7).
         return {
             "scope": "thread",
             "thread_id": thread_id,
-            "project_id": None,
+            "project_id": project_id,
         }
 
     async def process_queued_curiosity_jobs(

@@ -516,9 +516,11 @@ class PromptBuilder:
         try:
             from db.database import SessionLocal
             from services.fabric.fabric_data_agent_service import FabricDataAgentService
+            from services.providers.routing_context import routing_project_id
             db = SessionLocal()
             try:
-                agents = FabricDataAgentService(db).list_enabled()
+                # Manifest gescoped op het project van de run (contextvar).
+                agents = FabricDataAgentService(db, project_id=routing_project_id()).list_enabled()
             finally:
                 db.close()
             if not agents:
@@ -530,6 +532,53 @@ class PromptBuilder:
             return "\n".join(lines) + "\n"
         except Exception:  # noqa: BLE001 — manifest hint is best-effort
             return ""
+
+    def _playground_context_block(self, payload: dict[str, Any]) -> str:
+        """Uitvoeringscontext voor een playground-gebonden gesprek. Eén keer per
+        run opgebouwd (gecachet in de payload — hops herbouwen de prompt)."""
+        pg_id = payload.get("_playground_id")
+        if not pg_id:
+            return ""
+        cached = payload.get("_playground_context_block")
+        if isinstance(cached, str):
+            return cached
+        from db.database import SessionLocal
+        from models.playground import Playground
+        db = SessionLocal()
+        try:
+            p = db.get(Playground, str(pg_id))
+        finally:
+            db.close()
+        if not p:
+            return ""
+        repos = ", ".join(r.get("name", "?") for r in (p.repos or [])) or None
+        lines = [
+            "## Playground-uitvoeringsomgeving (actief)",
+            f"Dit gesprek is gekoppeld aan playground \"{p.name}\" (image {p.image}). "
+            "Je werkt GEWOON zoals altijd, maar alle shell-commando's "
+            "(system__shell_exec) draaien BINNEN deze geïsoleerde container met "
+            "werkmap /workspace — lees, schrijf, bouw, test en commit daar via shell.",
+        ]
+        if repos:
+            lines.append(f"In /workspace staan de gecloonde repositories: {repos}.")
+        if not p.allow_network:
+            lines.append("De container heeft GEEN internettoegang.")
+        if p.ports:
+            lines.append(
+                f"Gepubliceerde poorten: {', '.join(str(x) for x in p.ports)} — services "
+                "(API's/MCP-servers) die je daar start blijven geïsoleerd draaien.")
+        lines.append(
+            "NIET beschikbaar in dit gesprek: host-bestanden, host-scripts (shell__*) "
+            "en de serveromgeving zelf. Beweer nooit dat je 'geen toegang' hebt — "
+            "binnen de container kun je alles via shell.")
+        if bool(getattr(p, "data_guard", True)):
+            lines.append(
+                "Data-guard is actief: ruwe klant-/bulkdata verlaat de container niet. "
+                "Werk metadata-gericht (schema's, kolomnamen, aantallen, aggregaties) "
+                "in plaats van records op te halen.")
+        block = "\n".join(lines)
+        payload["_playground_context_block"] = block
+        return block
 
     def build_planner_prompt(
             self,
@@ -711,6 +760,16 @@ class PromptBuilder:
                 if GOAL_MODE_CONTRACT:
                     extra_guidance_section = f"{GOAL_MODE_CONTRACT}\n\n{extra_guidance_section}"
         except Exception:  # noqa: BLE001 — goal block is best-effort
+            pass
+
+        # Playground-binding: de chat WERKT in de container — de agent moet dat
+        # weten (werkmap, repos, wat onbereikbaar is), anders behandelt hij de
+        # playground als iets aparts. Bovenaan voor maximale salience.
+        try:
+            _pg_block = self._playground_context_block(payload)
+            if _pg_block:
+                extra_guidance_section = f"{_pg_block}\n\n{extra_guidance_section}"
+        except Exception:  # noqa: BLE001 — context is best-effort
             pass
 
         # Flow-specific rule: a workflow step is fully autonomous and must never ask the

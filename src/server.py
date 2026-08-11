@@ -177,6 +177,22 @@ async def lifespan(app: FastAPI):
         fn=transfer_poll.tick_once,
         run_immediately=False,
     )
+
+    async def playground_reaper_tick():
+        # TTL-reaper (docs/PLAYGROUND.md): verlopen playgrounds stoppen/markeren.
+        from services.playground.playground_service import PlaygroundService
+        db = SessionLocal()
+        try:
+            return await PlaygroundService(db).expire_due()
+        finally:
+            db.close()
+
+    dynamic_scheduler.register(
+        name="playground_reaper",
+        interval_seconds=getattr(settings, "PLAYGROUND_REAPER_INTERVAL_SECONDS", 300),
+        fn=playground_reaper_tick,
+        run_immediately=False,
+    )
     # Periodic full-vs-light model evaluation (TODO 1.5). Off by default
     # (MODEL_EVAL_INTERVAL_HOURS=0) — a run keeps a local model busy for many
     # minutes. When enabled it evaluates the local chat-slot models.

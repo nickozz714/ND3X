@@ -11,7 +11,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
-from authentication.dependencies import require_user
+from authentication.dependencies import require_user, require_project
 from db.database import get_db
 from schemas.background_task import BackgroundTaskRead
 from services.authz_service import assert_expert_role
@@ -21,8 +21,10 @@ router = APIRouter(prefix="/background-tasks", tags=["Background Tasks"])
 
 
 @router.get("", response_model=list[BackgroundTaskRead])
-def list_tasks(thread_id: str | None = None, limit: int = 200, db: Session = Depends(get_db), user=Depends(require_user)):
-    return BackgroundTaskService(db).list(thread_id=thread_id, limit=limit)
+def list_tasks(thread_id: str | None = None, limit: int = 200, db: Session = Depends(get_db),
+               user=Depends(require_user), ctx=Depends(require_project)):
+    return BackgroundTaskService(db).list(thread_id=thread_id, limit=limit,
+                                          project_id=getattr(ctx, "project_id", None))
 
 
 @router.get("/{task_id}", response_model=BackgroundTaskRead)

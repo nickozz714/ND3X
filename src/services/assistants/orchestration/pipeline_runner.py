@@ -945,6 +945,26 @@ class AssistantPipelineRunner:
         # text_document_management — its text__* tools are now always-on builtins). Keep the
         # valid skills + builtin tools and warn; only truly-unknown names are dropped.
         allowed_skills = self.tool_guard.allowed_skill_names_for(assistant.config)
+        # Projecteigen skills van ANDERE projecten bestaan in deze sessie niet —
+        # onvoorwaardelijk uitgesloten, los van de grants hieronder.
+        excluded = payload.get("_project_excluded_skills")
+        if isinstance(excluded, list) and excluded:
+            allowed_skills = {s for s in allowed_skills if s not in set(excluded)}
+        # Phase 4 (multi-tenancy): a project with configured skill grants limits the
+        # session to exactly those skills — the hard capability boundary per project.
+        project_grants = payload.get("_project_skill_grants")
+        if isinstance(project_grants, list):
+            granted = set(project_grants)
+            blocked = [s for s in selected_skill_names if s in allowed_skills and s not in granted]
+            if blocked:
+                self.trace_fn(
+                    trace, thread_id=session_id, turn_id=turn_id,
+                    type="skill_blocked_by_project", level="warn",
+                    summary=f"Skill(s) not granted to this project: {blocked}",
+                    data={"assistant": assistant_name, "blocked": blocked},
+                    progress_cb=progress_cb,
+                )
+            allowed_skills = {s for s in allowed_skills if s in granted}
         unknown_skills = [s for s in selected_skill_names if s not in allowed_skills]
         if unknown_skills:
             selected_skill_names = [s for s in selected_skill_names if s in allowed_skills]
@@ -1294,10 +1314,15 @@ class AssistantPipelineRunner:
         if can_stream_planner:
             try:
                 acc: list[str] = []
+                _oa_reason: list[str] = []
                 last_emit = 0.0
+                _last_reason_emit = 0.0
                 last_partial = ""
                 emit_count = 0
-                async for delta in self.openai.ask_orchestration_stream(
+                # Typed events: text deltas drive the partial-answer stream as
+                # before; reasoning-capable OpenAI models additionally stream
+                # their reasoning summary live (kind "reasoning").
+                async for _oev in self.openai.ask_orchestration_stream_events(
                     plan_input,
                     role=planner_role,
                     instructions=effective_instructions,
@@ -1305,6 +1330,23 @@ class AssistantPipelineRunner:
                     max_output_tokens=6000,
                     metadata=planner_metadata,
                 ):
+                    if _oev.get("kind") == "reasoning":
+                        _oa_reason.append(_oev.get("delta") or "")
+                        _rnow = time.monotonic()
+                        if _rnow - _last_reason_emit >= 0.5:
+                            _last_reason_emit = _rnow
+                            try:
+                                progress_cb({
+                                    "type": "model_reasoning_partial",
+                                    "turn_id": turn_id,
+                                    "assistant": assistant_name,
+                                    "reasoning_partial": "".join(_oa_reason)[-4000:],
+                                    "reasoning_chars": sum(len(p) for p in _oa_reason),
+                                })
+                            except Exception:  # noqa: BLE001
+                                pass
+                        continue
+                    delta = _oev.get("delta") or ""
                     acc.append(delta)
                     now = time.monotonic()
                     if now - last_emit >= 0.3:
@@ -1330,7 +1372,14 @@ class AssistantPipelineRunner:
                     final_answer_len=len(_extract_partial_final_answer(text) or ""),
                 )
                 if text:
-                    plan_resp = SimpleNamespace(text=text)
+                    # Proxied reasoning models can leak <think> tags into the
+                    # streamed text — split them off as reasoning; merge with any
+                    # reasoning-summary deltas the stream produced.
+                    from services.providers.base import split_reasoning_tags as _split_rt
+                    _clean, _stream_reason = _split_rt(text)
+                    _all_reason = "\n\n".join(p for p in ("".join(_oa_reason).strip(), _stream_reason) if p)
+                    if _clean:
+                        plan_resp = SimpleNamespace(text=_clean, reasoning=_all_reason)
             except Exception as exc:  # noqa: BLE001 — fall back to non-streaming
                 log.warningx(
                     "Planner streaming mislukt; val terug op non-streaming",
@@ -1338,6 +1387,61 @@ class AssistantPipelineRunner:
                     error=str(exc),
                 )
                 plan_resp = None
+        elif plan_resp is None and progress_cb is not None:
+            # Alternate providers (OpenRouter/Anthropic/Ollama): typed streaming keeps
+            # the JSON planner contract AND shows the model's reasoning LIVE — the fix
+            # for a reasoning model sitting on an opaque "Thinking…" for a long time.
+            _events_fn = getattr(self.openai, "ask_orchestration_stream_events", None)
+            if callable(_events_fn):
+                try:
+                    _txt: list[str] = []
+                    _reason: list[str] = []
+                    _last_emit = 0.0
+                    async for _sev in _events_fn(
+                        plan_input,
+                        role=planner_role,
+                        instructions=effective_instructions,
+                        model=model,
+                        max_output_tokens=6000,
+                        json_schema=getattr(getattr(assistant, "config", None), "schema", None),
+                        metadata=planner_metadata,
+                    ):
+                        if _sev.get("kind") == "reasoning":
+                            _reason.append(_sev.get("delta") or "")
+                            _now = time.monotonic()
+                            if _now - _last_emit >= 0.5:
+                                _last_emit = _now
+                                try:
+                                    progress_cb({
+                                        "type": "model_reasoning_partial",
+                                        "turn_id": turn_id,
+                                        "assistant": assistant_name,
+                                        "reasoning_partial": "".join(_reason)[-4000:],
+                                        "reasoning_chars": sum(len(p) for p in _reason),
+                                    })
+                                except Exception:  # noqa: BLE001
+                                    pass
+                        else:
+                            _txt.append(_sev.get("delta") or "")
+                    _stream_text = "".join(_txt).strip()
+                    log.infox(
+                        "Planner typed-gestreamd",
+                        session_id=session_id, turn_id=turn_id, assistant_name=assistant_name,
+                        text_chars=len(_stream_text),
+                        reasoning_chars=sum(len(p) for p in _reason),
+                    )
+                    if _stream_text:
+                        plan_resp = SimpleNamespace(
+                            text=_stream_text, reasoning="".join(_reason).strip())
+                except NotImplementedError:
+                    pass  # provider can't do typed streaming → non-streaming fallback
+                except Exception as exc:  # noqa: BLE001 — fall back to non-streaming
+                    log.warningx(
+                        "Planner typed streaming mislukt; val terug op non-streaming",
+                        session_id=session_id, turn_id=turn_id, assistant_name=assistant_name,
+                        error=str(exc),
+                    )
+                    plan_resp = None
 
         if plan_resp is None:
             try:
@@ -1367,6 +1471,19 @@ class AssistantPipelineRunner:
                 )
                 raise
         _planner_text = getattr(plan_resp, "text", "") or ""
+        # Reasoning models: surface the model's thinking as a collapsible step in
+        # the chat (trace event → live status + persisted step thread). Additive:
+        # models without reasoning simply never emit this.
+        _planner_reasoning = (getattr(plan_resp, "reasoning", "") or "").strip()
+        if _planner_reasoning and not bool(payload.get("_workflow_background")):
+            self.trace_fn(
+                trace, thread_id=session_id, turn_id=turn_id,
+                type="model_reasoning",
+                summary=f"Model reasoning ({len(_planner_reasoning)} tekens)",
+                data={"assistant": assistant_name, "model": model,
+                      "reasoning": _planner_reasoning[:8000]},
+                progress_cb=progress_cb,
+            )
         _planner_dur = round(time.monotonic() - _planner_t0, 2)
         # Slow-step flag (TODO 1.4): a planner call over the threshold is marked
         # warn in the audit + logged, and counted in the per-model metrics rollup.
@@ -2941,6 +3058,17 @@ class AssistantPipelineRunner:
                 metadata=writer_metadata,
             )
             raw_answer = (write_resp.text or "").strip()
+            # Reasoning models: surface the writer's thinking as a collapsible step.
+            _writer_reasoning = (getattr(write_resp, "reasoning", "") or "").strip()
+            if _writer_reasoning and not bool(payload.get("_workflow_background")):
+                self.trace_fn(
+                    trace, thread_id=session_id, turn_id=turn_id,
+                    type="model_reasoning",
+                    summary=f"Model reasoning ({len(_writer_reasoning)} tekens)",
+                    data={"assistant": assistant_name, "model": model,
+                          "reasoning": _writer_reasoning[:8000]},
+                    progress_cb=progress_cb,
+                )
 
         log.infox(
             "Pipeline final writer response ontvangen",

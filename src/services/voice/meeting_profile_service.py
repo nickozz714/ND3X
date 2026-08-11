@@ -18,7 +18,8 @@ from services.voice.voice_profiles.db_profile import DbMeetingProfile
 
 def _read(p: MeetingProfile) -> MeetingProfileRead:
     return MeetingProfileRead(
-        id=p.id, name=p.name, description=p.description, instructions=p.instructions,
+        id=p.id, project_id=getattr(p, "project_id", None),
+        name=p.name, description=p.description, instructions=p.instructions,
         language=p.language, output_template=p.output_template,
         action_policy=p.action_policy,
         enabled=bool(p.enabled), is_default=bool(p.is_default),
@@ -30,21 +31,50 @@ def runtime_id(db_id: int) -> str:
 
 
 class MeetingProfileService:
-    def __init__(self, db: Session):
+    """Org- en projectgescoped (fase 6/7-patroon): een profiel met project_id
+    hoort bij dat project; project_id NULL = org-breed en overal zichtbaar
+    (default-open erfsemantiek). Nieuwe profielen worden op het actieve
+    project gestempeld."""
+
+    def __init__(self, db: Session, org_id: int | None = None, project_id: str | None = None):
         self.db = db
+        self.org_id = org_id
+        self.project_id = project_id
+
+    def _scoped(self):
+        q = self.db.query(MeetingProfile)
+        if self.org_id is not None:
+            q = q.filter((MeetingProfile.org_id == self.org_id) | (MeetingProfile.org_id.is_(None)))
+        if self.project_id:
+            q = q.filter((MeetingProfile.project_id == self.project_id) | (MeetingProfile.project_id.is_(None)))
+        return q
 
     def list(self) -> List[MeetingProfileRead]:
-        return [_read(p) for p in self.db.query(MeetingProfile).order_by(MeetingProfile.name).all()]
+        return [_read(p) for p in self._scoped().order_by(MeetingProfile.name).all()]
 
-    def create(self, data: MeetingProfileCreate) -> MeetingProfileRead:
+    def create(self, data: MeetingProfileCreate, *, as_org: bool = False) -> MeetingProfileRead:
         if data.is_default:
             self._clear_default()
-        obj = MeetingProfile(**data.model_dump())
+        obj = MeetingProfile(**data.model_dump(exclude={"scope"}))
+        obj.org_id = self.org_id
+        # scope "organisation" (admin) → org-breed (project_id NULL); anders
+        # projecteigen op het actieve project.
+        obj.project_id = None if as_org else self.project_id
         self.db.add(obj); self.db.commit(); self.db.refresh(obj)
         return _read(obj)
 
-    def update(self, profile_id: int, data: MeetingProfileUpdate) -> Optional[MeetingProfileRead]:
+    def _get_scoped(self, profile_id: int) -> Optional[MeetingProfile]:
         obj = self.db.get(MeetingProfile, profile_id)
+        if obj is None:
+            return None
+        if self.org_id is not None and obj.org_id is not None and obj.org_id != self.org_id:
+            return None
+        if self.project_id and obj.project_id is not None and obj.project_id != self.project_id:
+            return None
+        return obj
+
+    def update(self, profile_id: int, data: MeetingProfileUpdate) -> Optional[MeetingProfileRead]:
+        obj = self._get_scoped(profile_id)
         if obj is None:
             return None
         fields = data.model_dump(exclude_unset=True)
@@ -56,21 +86,21 @@ class MeetingProfileService:
         return _read(obj)
 
     def delete(self, profile_id: int) -> bool:
-        obj = self.db.get(MeetingProfile, profile_id)
+        obj = self._get_scoped(profile_id)
         if obj is None:
             return False
         self.db.delete(obj); self.db.commit()
         return True
 
     def _clear_default(self) -> None:
-        for p in self.db.query(MeetingProfile).filter(MeetingProfile.is_default == True).all():  # noqa: E712
+        for p in self._scoped().filter(MeetingProfile.is_default == True).all():  # noqa: E712
             p.is_default = False
 
     def available(self) -> List[AvailableProfile]:
         """Code profiles + enabled DB profiles, for the meeting profile picker."""
         from services.voice.voice_profiles.registry import PROFILES
         out = [AvailableProfile(id=pid, name=getattr(p, "name", pid), source="builtin") for pid, p in PROFILES.items()]
-        for p in self.db.query(MeetingProfile).filter(MeetingProfile.enabled == True).order_by(MeetingProfile.name).all():  # noqa: E712
+        for p in self._scoped().filter(MeetingProfile.enabled == True).order_by(MeetingProfile.name).all():  # noqa: E712
             out.append(AvailableProfile(id=runtime_id(p.id), name=p.name, source="custom"))
         return out
 

@@ -159,6 +159,22 @@ def is_rate_limit_error(exc: Exception) -> bool:
     )
 
 
+def is_quota_exhausted_error(exc: Exception) -> bool:
+    """A 429 that WAITING WILL NEVER FIX: the account's credit/quota is gone.
+    Must be checked before the rate-limit retry — otherwise a dead account loops
+    through 60s retry waits and the chat looks frozen instead of failing with a
+    clear message."""
+    message = str(exc).lower()
+    code = str(getattr(exc, "code", "") or "").lower()
+    return (
+        "insufficient_quota" in message
+        or "insufficient_quota" in code
+        or "credit_balance_exhausted" in message
+        or "no credits remaining" in message
+        or "exceeded your current quota" in message
+    )
+
+
 def is_context_length_error(exc: Exception) -> bool:
     code = getattr(exc, "code", None)
     message = str(exc).lower()

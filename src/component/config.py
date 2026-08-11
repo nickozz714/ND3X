@@ -280,6 +280,19 @@ class Settings(BaseModel):
     BOOTSTRAP_SYSTEM_COGNITION_EMBEDDINGS: bool = False
     BOOTSTRAP_SYSTEM_COGNITION_EMBEDDING_MAX_BATCHES: int = 100
 
+    # Playground (docs/PLAYGROUND.md): default dev-image voor nieuwe playgrounds.
+    # Rolling tag (geen versienummer) zodat pull-on-create altijd de nieuwste
+    # release levert; per playground overschrijfbaar via omgeving/image.
+    PLAYGROUND_DEFAULT_IMAGE: str = "python:3-bookworm"
+    # Bij aanmaken eerst `docker pull` (best-effort) zodat rolling tags verversen.
+    PLAYGROUND_PULL_ON_CREATE: bool = True
+
+    # Multi-tenancy phase 7: convert legacy "chat folder" projects (no workspace
+    # content of their own) into thread categories inside the owner's personal
+    # project. False = dry-run only (logs what WOULD be converted); set to True
+    # once the dry-run report looks right.
+    FOLDER_PROJECT_MIGRATION_APPLY: bool = False
+
     FILES_DIR: str = "./Files"
     # Managed root under which registered GitHub repos are cloned
     # (<REPOS_DIR>/<repo-name>). One managed location, easy to sandbox.
@@ -412,6 +425,7 @@ settings = Settings(
     ),
     SYSTEM_COGNITION_EMBEDDING_BATCH_SIZE=_env_int("SYSTEM_COGNITION_EMBEDDING_BATCH_SIZE", 64),
     BOOTSTRAP_SYSTEM_COGNITION_EMBEDDINGS=_env_bool("BOOTSTRAP_SYSTEM_COGNITION_EMBEDDINGS", False),
+    FOLDER_PROJECT_MIGRATION_APPLY=_env_bool("FOLDER_PROJECT_MIGRATION_APPLY", False),
     BOOTSTRAP_SYSTEM_COGNITION_EMBEDDING_MAX_BATCHES=_env_int(
         "BOOTSTRAP_SYSTEM_COGNITION_EMBEDDING_MAX_BATCHES",
         100,

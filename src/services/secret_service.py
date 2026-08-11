@@ -34,15 +34,27 @@ class SecretError(ValueError):
 
 
 class SecretService:
-    def __init__(self, db: Session):
+    """Optioneel project-gescoped (fase 6/7, default-open): een secret met
+    project_id is alleen in dat project zichtbaar/bruikbaar; project_id NULL =
+    org-breed. Zonder scope-argument (interne callers, bv. env-resolutie bij
+    boot) blijft de service ongescoped."""
+
+    def __init__(self, db: Session, project_id: str | None = None):
         self.db = db
+        self.project_id = project_id
+
+    def _scoped(self):
+        q = self.db.query(Secret)
+        if self.project_id:
+            q = q.filter((Secret.project_id == self.project_id) | (Secret.project_id.is_(None)))
+        return q
 
     # ── queries ───────────────────────────────────────────────────────────
     def list(self) -> list[Secret]:
-        return self.db.query(Secret).order_by(Secret.name.asc()).all()
+        return self._scoped().order_by(Secret.name.asc()).all()
 
     def get(self, name: str) -> Optional[Secret]:
-        return self.db.query(Secret).filter(Secret.name == name).first()
+        return self._scoped().filter(Secret.name == name).first()
 
     def _require(self, name: str) -> Secret:
         row = self.get(name)
@@ -61,6 +73,7 @@ class SecretService:
             raise SecretError(f"Secret '{name}' already exists")
         row = Secret(
             name=name,
+            project_id=self.project_id,
             value_encrypted=encrypt_value(data.value) if data.value else None,
             description=data.description,
             tags=list(data.tags or []),

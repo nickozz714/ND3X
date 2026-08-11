@@ -14,6 +14,7 @@ provider/model/usage metadata.
 from __future__ import annotations
 
 import abc
+import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Union
 
@@ -29,6 +30,72 @@ class ChatResult:
     provider: str = ""
     model: str = ""
     usage: Dict[str, Any] = field(default_factory=dict)
+    #: The model's reasoning/thinking for this call, when the model exposes it
+    #: (Anthropic thinking blocks, <think> tags of local reasoning models, …).
+    #: Never part of `text`; the chat shows it as a collapsible step.
+    reasoning: str = ""
+
+
+_THINK_TAG_RE = re.compile(r"<think>(.*?)</think>\s*", flags=re.DOTALL)
+
+
+class ThinkTagStreamSplitter:
+    """Incremental <think>-tag splitter for STREAMED completions (DeepSeek-style
+    local models). feed(delta) returns [(kind, text)] chunks with kind
+    "reasoning" (inside a think block) or "text". Handles tags split across
+    deltas by buffering partial tag prefixes."""
+
+    _OPEN, _CLOSE = "<think>", "</think>"
+
+    def __init__(self) -> None:
+        self._in_think = False
+        self._buf = ""
+
+    def feed(self, delta: str) -> list[tuple[str, str]]:
+        self._buf += delta or ""
+        out: list[tuple[str, str]] = []
+        while self._buf:
+            tag = self._CLOSE if self._in_think else self._OPEN
+            idx = self._buf.find(tag)
+            if idx >= 0:
+                if idx:
+                    out.append(("reasoning" if self._in_think else "text", self._buf[:idx]))
+                self._buf = self._buf[idx + len(tag):]
+                self._in_think = not self._in_think
+                continue
+            # No full tag: hold back a possible partial tag at the tail.
+            keep = 0
+            for k in range(min(len(tag) - 1, len(self._buf)), 0, -1):
+                if tag.startswith(self._buf[-k:]):
+                    keep = k
+                    break
+            emit = self._buf[:-keep] if keep else self._buf
+            if emit:
+                out.append(("reasoning" if self._in_think else "text", emit))
+            self._buf = self._buf[-keep:] if keep else ""
+            break
+        return out
+
+    def flush(self) -> list[tuple[str, str]]:
+        if not self._buf:
+            return []
+        chunk = ("reasoning" if self._in_think else "text", self._buf)
+        self._buf = ""
+        return [chunk]
+
+
+def split_reasoning_tags(text: str) -> tuple[str, str]:
+    """Split inline <think>…</think> reasoning (DeepSeek-style local models) out
+    of a completion. Returns (clean_text, reasoning). A response that STARTS
+    with an unclosed <think> (truncated thinking) yields everything as
+    reasoning and empty text."""
+    if not text or "<think>" not in text:
+        return text, ""
+    reasoning_parts = [m.group(1).strip() for m in _THINK_TAG_RE.finditer(text)]
+    clean = _THINK_TAG_RE.sub("", text)
+    if not reasoning_parts and text.lstrip().startswith("<think>"):
+        return "", text.lstrip()[len("<think>"):].strip()
+    return clean.strip(), "\n\n".join(p for p in reasoning_parts if p)
 
 
 class ChatProvider(abc.ABC):
@@ -43,6 +110,10 @@ class ChatProvider(abc.ABC):
     #: set this True; the router only streams via providers that support it (else it falls
     #: back to a single non-streaming call).
     supports_streaming: bool = False
+    #: whether this provider implements chat_stream_events (typed streaming that
+    #: separates reasoning deltas from text deltas, honouring response_format).
+    #: Used to show a reasoning model's thinking LIVE during planner calls.
+    supports_stream_events: bool = False
     #: True for CLI-agent providers (Claude Code; later Codex, ...): the provider
     #: runs its OWN agent loop with its own tools ("agent" execution mode) and
     #: returns a result via an output contract — it cannot enforce structured

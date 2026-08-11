@@ -19,12 +19,13 @@ from schemas.workflow import (
 from services.workflows.workflow_factory import WorkflowFactory
 from services.workflows.workflow_run_service import WorkflowRunService
 from services.workflows.workflow_service import WorkflowService
-from authentication.dependencies import require_user
+from authentication.dependencies import require_user, require_org, require_project
 from services.authz_service import assert_expert_role
 
 log = get_logger(__name__)
 
-router = APIRouter(prefix="/workflows", tags=["workflows"])
+router = APIRouter(prefix="/workflows", tags=["workflows"],
+                   dependencies=[Depends(require_user)])
 
 
 def get_workflow_service(db: Session = Depends(get_db)) -> WorkflowService:
@@ -47,12 +48,24 @@ def list_model_override_issues(db: Session = Depends(get_db)):
 
 
 @router.post("/generate")
-async def generate_workflow_with_ai(body: dict, db: Session = Depends(get_db)):
+async def generate_workflow_with_ai(body: dict, db: Session = Depends(get_db), ctx=Depends(require_project)):
     """Design a workflow from a description using the AI wizard model; creates it
     DISABLED and returns {id, name, steps} to open + review."""
     from services.workflows.workflow_ai import generate_and_create
     try:
-        return await generate_and_create(db, body or {})
+        result = await generate_and_create(db, body or {})
+        # Fase 6/7: stempel de zojuist aangemaakte workflow op het actieve
+        # project — anders is hij in geen enkel project zichtbaar.
+        try:
+            from models.workflow import Workflow as _WF
+            wf = db.get(_WF, int(result.get("id"))) if isinstance(result, dict) and result.get("id") else None
+            if wf is not None and wf.project_id is None:
+                wf.org_id = ctx.org_id
+                wf.project_id = ctx.project_id
+                db.commit()
+        except Exception:  # noqa: BLE001
+            db.rollback()
+        return result
     except RuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -68,15 +81,41 @@ async def improve_workflow_with_ai(workflow_id: int, body: dict, db: Session = D
         raise HTTPException(status_code=400, detail=str(exc))
 
 
+@router.post("/board-runner")
+def create_board_runner_workflow(body: dict | None = None, db: Session = Depends(get_db), ctx=Depends(require_project)):
+    """Materialise the standardised Board Runner (parent + worker child) for the
+    active project. It works the agent board LLM-driven: each item is run in its
+    playground with its chosen worker (an LLM model or the Claude Code CLI), and
+    the agent sets the outcome status + spawns follow-ups itself.
+
+    Body (all optional): status (trigger column, default 'todo'), limit (top-N,
+    default 3), schedule_cron (run on a timer), ready_only, max_concurrency."""
+    from services.workflows.board_runner_template import create_board_runner
+    b = body or {}
+    try:
+        return create_board_runner(
+            db,
+            status=str(b.get("status") or "todo"),
+            limit=int(b.get("limit") or 3),
+            schedule_cron=(b.get("schedule_cron") or None),
+            ready_only=bool(b.get("ready_only", True)),
+            max_concurrency=int(b.get("max_concurrency") or 1),
+            org_id=ctx.org_id,
+            project_id=ctx.project_id,
+        )
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 @router.post("", response_model=WorkflowRead)
-def create_workflow(data: WorkflowCreate, service: WorkflowService = Depends(get_workflow_service)):
+def create_workflow(data: WorkflowCreate, service: WorkflowService = Depends(get_workflow_service), ctx=Depends(require_project)):
     log.infox(
         "Workflow aanmaken gestart",
         name=getattr(data, "name", None),
         slug=getattr(data, "slug", None),
         enabled=getattr(data, "enabled", None),
     )
-    result = service.create(data)
+    result = service.create(data, org_id=ctx.org_id, project_id=ctx.project_id)
     log.infox(
         "Workflow aanmaken afgerond",
         workflow_id=getattr(result, "id", None),
@@ -93,6 +132,7 @@ def list_workflows(
     limit: int = 100,
     include_disabled: bool = True,
     service: WorkflowService = Depends(get_workflow_service),
+    ctx=Depends(require_project),
 ):
     log.infox(
         "Workflows ophalen gestart",
@@ -100,7 +140,7 @@ def list_workflows(
         limit=limit,
         include_disabled=include_disabled,
     )
-    result = service.get_all(skip=skip, limit=limit, include_disabled=include_disabled)
+    result = service.get_all(skip=skip, limit=limit, include_disabled=include_disabled, org_id=ctx.org_id, project_id=ctx.project_id)
     log.infox(
         "Workflows ophalen afgerond",
         skip=skip,
@@ -111,13 +151,48 @@ def list_workflows(
     return result
 
 
+
+
+def _assert_wf_manageable(db, ctx, workflow_id: int):
+    """Leden beheren alleen projecteigen workflows van hun actieve project;
+    org-brede workflows zijn voor leden read-only."""
+    from models.workflow import Workflow
+    from services.tenancy_service import assert_asset_manageable
+    row = db.get(Workflow, workflow_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Workflow not found")
+    assert_asset_manageable(ctx, getattr(row, "project_id", None), what="workflows")
+
+
+def _wf_visible(ctx, wf) -> bool:
+    """Read-visibility van een workflow binnen de actieve tenant — spiegelt
+    WorkflowRepository.get_all: een actief project ziet alleen zijn eigen
+    workflows (NULL-project alleen zonder actief project); de org moet matchen of
+    NULL/legacy zijn. Voorkomt cross-tenant lezen via GET /workflows/{id}."""
+    proj = getattr(wf, "project_id", None)
+    org = getattr(wf, "org_id", None)
+    if getattr(ctx, "project_id", None):
+        if proj != ctx.project_id:
+            return False
+    elif proj is not None:
+        return False
+    if org is not None and getattr(ctx, "org_id", None) is not None and org != ctx.org_id:
+        return False
+    return True
+
+
 @router.get("/{workflow_id}", response_model=WorkflowRead)
-def get_workflow(workflow_id: int, service: WorkflowService = Depends(get_workflow_service)):
+def get_workflow(workflow_id: int, service: WorkflowService = Depends(get_workflow_service),
+                 ctx=Depends(require_project)):
     log.infox(
         "Workflow ophalen gestart",
         workflow_id=workflow_id,
     )
     result = service.get_with_operations(workflow_id)
+    # Tenant-scope de by-id read: een workflow van een ander project/org is
+    # onzichtbaar (→ 404), net als in de lijst.
+    if result is None or not _wf_visible(ctx, result):
+        raise HTTPException(status_code=404, detail="Workflow not found")
     log.infox(
         "Workflow ophalen afgerond",
         workflow_id=workflow_id,
@@ -132,7 +207,10 @@ def update_workflow(
     workflow_id: int,
     data: WorkflowUpdate,
     service: WorkflowService = Depends(get_workflow_service),
+    db: Session = Depends(get_db),
+    ctx=Depends(require_project),
 ):
+    _assert_wf_manageable(db, ctx, workflow_id)
     log.infox(
         "Workflow bijwerken gestart",
         workflow_id=workflow_id,
@@ -153,7 +231,9 @@ def update_workflow(
 
 
 @router.delete("/{workflow_id}")
-def delete_workflow(workflow_id: int, service: WorkflowService = Depends(get_workflow_service)):
+def delete_workflow(workflow_id: int, service: WorkflowService = Depends(get_workflow_service),
+                    db: Session = Depends(get_db), ctx=Depends(require_project)):
+    _assert_wf_manageable(db, ctx, workflow_id)
     log.infox(
         "Workflow verwijderen gestart",
         workflow_id=workflow_id,
@@ -172,7 +252,14 @@ def trigger_workflow(
     data: WorkflowTriggerRequest,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
+    ctx=Depends(require_project),
 ):
+    # Alleen een workflow uit het eigen project (of org-breed) mag getriggerd.
+    from models.workflow import Workflow as _WF
+    _wf = db.get(_WF, workflow_id)
+    if _wf is not None and getattr(_wf, "project_id", None) not in (None, getattr(ctx, "project_id", None)) \
+            and getattr(ctx, "org_role", None) not in ("owner", "admin"):
+        raise HTTPException(status_code=403, detail="Workflow hoort bij een ander project")
     """Manual trigger.
 
     This creates the run immediately. The BackgroundTasks executor is a dev-friendly

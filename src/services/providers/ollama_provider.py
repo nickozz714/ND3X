@@ -24,7 +24,7 @@ from typing import Any, Dict, List, Optional
 import httpx
 
 from component.logging import get_logger
-from services.providers.base import ChatInput, ChatProvider, ChatResult
+from services.providers.base import ChatInput, ChatProvider, ChatResult, split_reasoning_tags
 
 log = get_logger(__name__)
 
@@ -102,7 +102,18 @@ def _estimate_tokens(messages: List[Dict[str, Any]]) -> int:
     return int(chars / 3.5) + 64
 
 
+def _apply_think_level(body: Dict[str, Any], model_id: str) -> None:
+    """Attach the configured reasoning effort as Ollama's `think` level.
+    Ollama accepts low/medium/high on thinking models; minimal maps to low and
+    xhigh to high. Only sent when explicitly configured for this model."""
+    from services.providers.reasoning_effort import configured_reasoning_effort
+    eff = configured_reasoning_effort(model_id)
+    if eff:
+        body["think"] = {"minimal": "low", "xhigh": "high"}.get(eff, eff)
+
+
 class OllamaChatProvider(ChatProvider):
+    supports_stream_events = True
     provider_type = "ollama"
     supports_structured_output = True
     supports_streaming = True
@@ -175,13 +186,19 @@ class OllamaChatProvider(ChatProvider):
             fmt = self._to_format(response_format)
             if fmt is not None:
                 body["format"] = fmt
+        _apply_think_level(body, model_id)
 
         resp = await self._post("/api/chat", body)
         if resp.status_code >= 400:
             err = self._body_error(resp)
             raise RuntimeError(f"Ollama chat failed for '{model_id}': {err}")
         data = resp.json()
-        text = ((data.get("message") or {}).get("content")) or ""
+        _msg = data.get("message") or {}
+        text = _msg.get("content") or ""
+        # Reasoning models: Ollama's native `thinking` field, else inline <think> tags.
+        reasoning = _msg.get("thinking") or ""
+        if not reasoning:
+            text, reasoning = split_reasoning_tags(text)
         prompt_tokens = data.get("prompt_eval_count")
         completion_tokens = data.get("eval_count")
         # A prompt that exactly fills the window is the truncation signature —
@@ -204,6 +221,7 @@ class OllamaChatProvider(ChatProvider):
             provider=self.provider_type,
             model=model_id,
             usage={"prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens},
+            reasoning=reasoning,
         )
 
     async def chat_stream(
@@ -254,6 +272,75 @@ class OllamaChatProvider(ChatProvider):
                     delta = ((obj.get("message") or {}).get("content")) or ""
                     if delta:
                         yield delta
+        finally:
+            if own:
+                await client.aclose()
+
+    async def chat_stream_events(
+        self,
+        user_input: ChatInput,
+        *,
+        model: Optional[str] = None,
+        instructions: Optional[str] = None,
+        response_format: Optional[Dict[str, Any]] = None,
+        max_output_tokens: Optional[int] = None,
+        metadata: Optional[Dict[str, str]] = None,
+        **kwargs: Any,
+    ):
+        """Typed stream: yields {"kind": "reasoning"|"text", "delta": str} from the
+        native NDJSON stream, honouring `format` (JSON planner). Reasoning comes
+        from message.thinking deltas (Ollama native) or inline <think> tags."""
+        from services.providers.base import ThinkTagStreamSplitter
+
+        model_id = model or self._default_model
+        messages = _to_ollama_messages(user_input, instructions)
+        num_ctx = self._resolve_num_ctx(model_id, messages)
+        body: Dict[str, Any] = {
+            "model": model_id,
+            "messages": messages,
+            "stream": True,
+            "options": {"num_ctx": num_ctx},
+        }
+        if max_output_tokens is not None:
+            body["options"]["num_predict"] = int(max_output_tokens)
+        if response_format:
+            fmt = self._to_format(response_format)
+            if fmt:
+                body["format"] = fmt
+        _apply_think_level(body, model_id)
+        splitter = ThinkTagStreamSplitter()
+        timeout = httpx.Timeout(_client_timeout(), connect=10.0)
+        client = self._client
+        own = client is None
+        if own:
+            client = httpx.AsyncClient(timeout=timeout)
+        try:
+            async with client.stream("POST", f"{self._base}/api/chat", json=body) as resp:
+                if resp.status_code >= 400:
+                    await resp.aread()
+                    raise RuntimeError(
+                        f"Ollama chat stream failed for '{model_id}': {self._body_error(resp)}"
+                    )
+                async for line in resp.aiter_lines():
+                    line = (line or "").strip()
+                    if not line:
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except Exception:  # noqa: BLE001 — skip a garbled line
+                        continue
+                    if obj.get("error"):
+                        raise RuntimeError(f"Ollama chat stream error: {obj['error']}")
+                    msg = obj.get("message") or {}
+                    thinking = msg.get("thinking") or ""
+                    if thinking:
+                        yield {"kind": "reasoning", "delta": thinking}
+                    content = msg.get("content") or ""
+                    if content:
+                        for kind, piece in splitter.feed(content):
+                            yield {"kind": kind, "delta": piece}
+            for kind, piece in splitter.flush():
+                yield {"kind": kind, "delta": piece}
         finally:
             if own:
                 await client.aclose()

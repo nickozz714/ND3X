@@ -45,7 +45,10 @@ async def pdf_render(args: Dict[str, Any]) -> Dict[str, Any]:
             return {"ok": False, "errors": errors, "warnings": warnings}
 
     svc = _get_pdf_service()
-    req = RenderRequest(markdown=markdown, template=template, properties=properties)
+    # Projecttemplate van de lopende run wint bij naamconflict (contextvar).
+    from services.providers.routing_context import routing_project_id
+    req = RenderRequest(markdown=markdown, template=template, properties=properties,
+                        project_id=routing_project_id())
     result = await asyncio.to_thread(svc.render, req)
 
     return {

@@ -18,7 +18,8 @@ class MeetingProfileBase(BaseModel):
 
 
 class MeetingProfileCreate(MeetingProfileBase):
-    pass
+    # 'project' (default) = projecteigen; 'organisation' = org-breed (admin).
+    scope: Optional[str] = "project"
 
 
 class MeetingProfileUpdate(BaseModel):
@@ -34,6 +35,7 @@ class MeetingProfileUpdate(BaseModel):
 
 class MeetingProfileRead(MeetingProfileBase):
     id: int
+    project_id: Optional[str] = None  # projecteigen of NULL = org-breed
 
 
 class AvailableProfile(BaseModel):

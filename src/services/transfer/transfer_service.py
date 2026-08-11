@@ -61,15 +61,24 @@ def _record_read(r: TransferRecord) -> TransferRecordRead:
 
 
 class TransferService:
-    def __init__(self, db: Session):
+    def __init__(self, db: Session, org_id: int | None = None):
         self.db = db
+        self.org_id = org_id
+
+    def _org_filter(self, q, model):
+        # Inclusief: rijen van de eigen org + NULL (legacy/gedeeld). Zonder
+        # org-context ongefilterd (interne callers).
+        if self.org_id is not None and hasattr(model, "org_id"):
+            from sqlalchemy import or_ as _or
+            q = q.filter(_or(model.org_id == self.org_id, model.org_id.is_(None)))
+        return q
 
     # ── hosts ─────────────────────────────────────────────────────────────────
     def list_hosts(self) -> List[HostRead]:
-        return [_host_read(h) for h in self.db.query(Host).order_by(Host.id).all()]
+        return [_host_read(h) for h in self._org_filter(self.db.query(Host), Host).order_by(Host.id).all()]
 
     def create_host(self, data: HostCreate) -> HostRead:
-        obj = Host(hostname=data.hostname, port=data.port, description=data.description)
+        obj = Host(hostname=data.hostname, port=data.port, description=data.description, org_id=self.org_id)
         self.db.add(obj); self.db.commit(); self.db.refresh(obj)
         return _host_read(obj)
 
@@ -91,7 +100,7 @@ class TransferService:
 
     # ── credentials (secrets encrypted) ────────────────────────────────────────
     def list_credentials(self) -> List[CredentialRead]:
-        return [_credential_read(c) for c in self.db.query(Credential).order_by(Credential.id).all()]
+        return [_credential_read(c) for c in self._org_filter(self.db.query(Credential), Credential).order_by(Credential.id).all()]
 
     def _apply_secrets(self, obj: Credential, data: dict) -> None:
         for field, col in _SECRET_FIELDS.items():
@@ -106,7 +115,7 @@ class TransferService:
         obj = Credential(
             credential_type=payload.pop("credential_type"), name=payload.get("name"),
             username=payload.get("username"), client_id=payload.get("client_id"),
-            tenant_id=payload.get("tenant_id"),
+            tenant_id=payload.get("tenant_id"), org_id=self.org_id,
         )
         self._apply_secrets(obj, payload)
         self.db.add(obj); self.db.commit(); self.db.refresh(obj)
@@ -131,8 +140,14 @@ class TransferService:
         return True
 
     # ── transfer records (routes) ──────────────────────────────────────────────
-    def list_records(self) -> List[TransferRecordRead]:
-        return [_record_read(r) for r in self.db.query(TransferRecord).order_by(TransferRecord.id).all()]
+    def list_records(self, project_id: str | None = None) -> List[TransferRecordRead]:
+        # Phase 6: transfer routes are project-owned; NULL = org-shared.
+        q = self.db.query(TransferRecord)
+        if project_id:
+            q = q.filter(TransferRecord.project_id == project_id)
+        else:
+            q = q.filter(TransferRecord.project_id.is_(None))
+        return [_record_read(r) for r in q.order_by(TransferRecord.id).all()]
 
     def get_record(self, record_id: str) -> Optional[TransferRecord]:
         return self.db.get(TransferRecord, record_id)
@@ -141,12 +156,12 @@ class TransferService:
         r = self.get_record(record_id)
         return _record_read(r) if r else None
 
-    def create_record(self, data: TransferRecordCreate) -> TransferRecordRead:
+    def create_record(self, data: TransferRecordCreate, project_id: str | None = None) -> TransferRecordRead:
         for ep in data.endpoints:
             if ep.direction not in TRANSFER_DIRECTIONS:
                 raise ValueError(f"endpoint.direction must be one of {TRANSFER_DIRECTIONS}")
         record = TransferRecord(id=str(uuid.uuid4()), description=data.description, status="INACTIVE", version=1,
-                                schedule_cron=data.schedule_cron)
+                                schedule_cron=data.schedule_cron, project_id=project_id)
         self.db.add(record)
         self.db.flush()
         for ep in data.endpoints:
@@ -228,7 +243,7 @@ class TransferService:
     def list_parameters(self) -> List[ParameterRead]:
         return [ParameterRead(id=p.id, name=p.name, display_name=p.display_name,
                               parameter_type=p.parameter_type, parameter_direction=p.parameter_direction)
-                for p in self.db.query(Parameter).order_by(Parameter.name).all()]
+                for p in self._org_filter(self.db.query(Parameter), Parameter).order_by(Parameter.name).all()]
 
     def create_parameter(self, data: ParameterCreate) -> ParameterRead:
         if data.parameter_type not in PARAMETER_TYPES:
@@ -236,7 +251,8 @@ class TransferService:
         if data.parameter_direction not in PARAMETER_DIRECTIONS:
             raise ValueError(f"parameter_direction must be one of {PARAMETER_DIRECTIONS}")
         obj = Parameter(name=data.name, display_name=data.display_name,
-                        parameter_type=data.parameter_type, parameter_direction=data.parameter_direction)
+                        parameter_type=data.parameter_type, parameter_direction=data.parameter_direction,
+                        org_id=self.org_id)
         self.db.add(obj); self.db.commit(); self.db.refresh(obj)
         return ParameterRead(id=obj.id, name=obj.name, display_name=obj.display_name,
                              parameter_type=obj.parameter_type, parameter_direction=obj.parameter_direction)

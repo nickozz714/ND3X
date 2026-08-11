@@ -8,7 +8,7 @@ from typing import Dict, Any, Literal, Optional, List
 
 from fastapi import UploadFile, File, Form, APIRouter, Depends, HTTPException
 
-from authentication.dependencies import require_user
+from authentication.dependencies import require_user, require_org, require_project
 from component.config import settings
 from component.logging import get_logger
 from models.response_models import (
@@ -77,12 +77,28 @@ def _capability_enabled(cap: str) -> bool:
         return False
 
 
-def _is_model_allowed(model: str) -> bool:
+def _is_model_allowed(model: str, project_id: str | None = None) -> bool:
     # "Auto" (no explicit model) is allowed — the routing slots drive it. Any
     # enabled registered chat model is also allowed. There is no config default.
+    # Project-routing: staan er voor het project modellen aangezet, dan moet een
+    # expliciete keuze in die subset vallen (geen rijen = de org-set erven).
     if not model:
         return True
-    return model in _registered_chat_models()
+    if model not in _registered_chat_models():
+        return False
+    if project_id:
+        try:
+            from services.tenancy_service import project_enabled_model_ids
+            db = SessionLocal()
+            try:
+                enabled = project_enabled_model_ids(db, project_id)
+            finally:
+                db.close()
+            if enabled is not None and model not in enabled:
+                return False
+        except Exception:  # noqa: BLE001 — nooit een turn breken op deze check
+            pass
+    return True
 TerminalAskState = Literal["completed", "failed", "timed_out", "rejected"]
 
 
@@ -199,6 +215,7 @@ async def _prepare_ask_attachments(
 async def upload_ask_attachments(
     thread_id: str = Form(...),
     files: List[UploadFile] = File(...),
+    user=Depends(require_user),
 ) -> list[dict]:
     """Upload bounded, thread-scoped files before starting a chat turn."""
     attachments = await attachment_service.upload(thread_id=thread_id, files=files)
@@ -258,7 +275,7 @@ async def upload_ask_attachments(
 
 
 @router.post("/ask")
-async def ask(req: AskRequest) -> Dict[str, Any]:
+async def ask(req: AskRequest, ctx=Depends(require_project)) -> Dict[str, Any]:
     """
     Production-safe public ask entrypoint.
 
@@ -266,6 +283,33 @@ async def ask(req: AskRequest) -> Dict[str, Any]:
     holding a long-running HTTP request open behind Cloudflare.
     """
     payload = req.payload or {}
+    # Multi-tenancy: the run (and its thread) belongs to the caller's org.
+    payload["_org_id"] = ctx.org_id
+    # Phase 4: project capability grants — if the target project has skill grants,
+    # the session is limited to them (no grants configured = no restriction).
+    _proj = payload.get("project_id") or payload.get("_project_id") or payload.get("assistant_project_id")
+    if not _proj:
+        # Phase 7: no explicit project in the payload → the ACTIVE project
+        # (X-ND3X-Project header, personal fallback) owns the new thread, so it
+        # shows up in the workspace the user is actually looking at.
+        _proj = getattr(ctx, "project_id", None)
+        if _proj:
+            payload["project_id"] = str(_proj)
+    if _proj:
+        from db.database import SessionLocal as _SL
+        from services.tenancy_service import project_foreign_skill_names as _pfs
+        from services.tenancy_service import project_skill_grants as _psg
+        _gdb = _SL()
+        try:
+            _grants = _psg(_gdb, str(_proj))
+            _foreign = _pfs(_gdb, str(_proj))
+        finally:
+            _gdb.close()
+        if _grants is not None:
+            payload["_project_skill_grants"] = _grants
+        if _foreign:
+            # Projecteigen skills van andere projecten bestaan hier niet.
+            payload["_project_excluded_skills"] = _foreign
 
     thread_id = req.thread_id or payload.get("thread_id")
     if not thread_id:
@@ -278,7 +322,7 @@ async def ask(req: AskRequest) -> Dict[str, Any]:
     # Record the model used on the thread (metadata) so the chat picker can restore
     # the per-thread choice on reopen ("" = Auto/workbench routing).
     payload["model"] = model
-    if not _is_model_allowed(model):
+    if not _is_model_allowed(model, getattr(ctx, "project_id", None)):
         return {
             "thread_id": thread_id,
             "run_id": None,
@@ -325,8 +369,35 @@ async def auto_decide(req: Dict[str, Any], db: Session = Depends(get_db)) -> Dic
 
 
 @router.post("/ask/start")
-async def ask_start(req: AskRequest) -> Dict[str, Any]:
+async def ask_start(req: AskRequest, ctx=Depends(require_project)) -> Dict[str, Any]:
     payload = req.payload or {}
+    # Multi-tenancy: the run (and its thread) belongs to the caller's org.
+    payload["_org_id"] = ctx.org_id
+    # Phase 4: project capability grants — if the target project has skill grants,
+    # the session is limited to them (no grants configured = no restriction).
+    _proj = payload.get("project_id") or payload.get("_project_id") or payload.get("assistant_project_id")
+    if not _proj:
+        # Phase 7: no explicit project in the payload → the ACTIVE project
+        # (X-ND3X-Project header, personal fallback) owns the new thread, so it
+        # shows up in the workspace the user is actually looking at.
+        _proj = getattr(ctx, "project_id", None)
+        if _proj:
+            payload["project_id"] = str(_proj)
+    if _proj:
+        from db.database import SessionLocal as _SL
+        from services.tenancy_service import project_foreign_skill_names as _pfs
+        from services.tenancy_service import project_skill_grants as _psg
+        _gdb = _SL()
+        try:
+            _grants = _psg(_gdb, str(_proj))
+            _foreign = _pfs(_gdb, str(_proj))
+        finally:
+            _gdb.close()
+        if _grants is not None:
+            payload["_project_skill_grants"] = _grants
+        if _foreign:
+            # Projecteigen skills van andere projecten bestaan hier niet.
+            payload["_project_excluded_skills"] = _foreign
 
     thread_id = req.thread_id or payload.get("thread_id")
     if not thread_id:
@@ -339,7 +410,7 @@ async def ask_start(req: AskRequest) -> Dict[str, Any]:
     # Record the model used on the thread (metadata) so the chat picker can restore
     # the per-thread choice on reopen ("" = Auto/workbench routing).
     payload["model"] = model
-    if not _is_model_allowed(model):
+    if not _is_model_allowed(model, getattr(ctx, "project_id", None)):
         return {
             "thread_id": thread_id,
             "run_id": None,
@@ -371,7 +442,7 @@ async def ask_start(req: AskRequest) -> Dict[str, Any]:
 
 
 @router.post("/ask/blocking", response_model=AskResponse)
-async def ask_blocking(req: AskRequest) -> AskResponse:
+async def ask_blocking(req: AskRequest, ctx=Depends(require_project)) -> AskResponse:
     """
     Legacy compatibility route.
 
@@ -379,6 +450,33 @@ async def ask_blocking(req: AskRequest) -> AskResponse:
     HTTP requests. Public UI traffic should use POST /main/ask or /main/ask/start.
     """
     payload = req.payload or {}
+    # Multi-tenancy: the run (and its thread) belongs to the caller's org.
+    payload["_org_id"] = ctx.org_id
+    # Phase 4: project capability grants — if the target project has skill grants,
+    # the session is limited to them (no grants configured = no restriction).
+    _proj = payload.get("project_id") or payload.get("_project_id") or payload.get("assistant_project_id")
+    if not _proj:
+        # Phase 7: no explicit project in the payload → the ACTIVE project
+        # (X-ND3X-Project header, personal fallback) owns the new thread, so it
+        # shows up in the workspace the user is actually looking at.
+        _proj = getattr(ctx, "project_id", None)
+        if _proj:
+            payload["project_id"] = str(_proj)
+    if _proj:
+        from db.database import SessionLocal as _SL
+        from services.tenancy_service import project_foreign_skill_names as _pfs
+        from services.tenancy_service import project_skill_grants as _psg
+        _gdb = _SL()
+        try:
+            _grants = _psg(_gdb, str(_proj))
+            _foreign = _pfs(_gdb, str(_proj))
+        finally:
+            _gdb.close()
+        if _grants is not None:
+            payload["_project_skill_grants"] = _grants
+        if _foreign:
+            # Projecteigen skills van andere projecten bestaan hier niet.
+            payload["_project_excluded_skills"] = _foreign
 
     thread_id = req.thread_id or payload.get("thread_id")
     if not thread_id:
@@ -391,7 +489,7 @@ async def ask_blocking(req: AskRequest) -> AskResponse:
     # Record the model used on the thread (metadata) so the chat picker can restore
     # the per-thread choice on reopen ("" = Auto/workbench routing).
     payload["model"] = model
-    if not _is_model_allowed(model):
+    if not _is_model_allowed(model, getattr(ctx, "project_id", None)):
         return AskResponse(**_model_rejected_ask_response(thread_id))
 
     question = await _prepare_ask_attachments(
@@ -417,23 +515,23 @@ async def ask_blocking(req: AskRequest) -> AskResponse:
 
 
 @router.get("/ask/{thread_id}/{run_id}")
-async def ask_status(thread_id: str, run_id: str) -> Dict[str, Any]:
+async def ask_status(thread_id: str, run_id: str, user=Depends(require_user)) -> Dict[str, Any]:
     return ask_job_service.get_status(thread_id=thread_id, run_id=run_id)
 
 
 @router.get("/ask/{thread_id}/{run_id}/result")
-async def ask_result(thread_id: str, run_id: str) -> Dict[str, Any]:
+async def ask_result(thread_id: str, run_id: str, user=Depends(require_user)) -> Dict[str, Any]:
     return ask_job_service.get_result(thread_id=thread_id, run_id=run_id)
 
 
 @router.post("/ask/{thread_id}/{run_id}/cancel")
-async def ask_cancel(thread_id: str, run_id: str) -> Dict[str, Any]:
+async def ask_cancel(thread_id: str, run_id: str, user=Depends(require_user)) -> Dict[str, Any]:
     """Cancel an in-flight ask run (interrupts orchestration + provider call)."""
     return ask_job_service.cancel_job(thread_id=thread_id, run_id=run_id)
 
 
 @router.post("/ask/{thread_id}/{run_id}/message")
-async def ask_message(thread_id: str, run_id: str, req: AskMessageRequest) -> Dict[str, Any]:
+async def ask_message(thread_id: str, run_id: str, req: AskMessageRequest, user=Depends(require_user)) -> Dict[str, Any]:
     """Add a mid-turn message to an in-flight ask run. The orchestration folds it
     into the current turn at its next safe checkpoint; anything it can't consume is
     carried over to the next turn. Returns queued=False if the run is no longer
@@ -521,7 +619,7 @@ async def voice(
         )
 
     model = model or ""  # Auto → orchestrator resolves chat slots
-    if not _is_model_allowed(model):
+    if not _is_model_allowed(model, getattr(ctx, "project_id", None)):
         return VoiceResponse(
             mode="voice",
             thread_id=thread_id,

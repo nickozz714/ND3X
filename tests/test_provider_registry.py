@@ -110,6 +110,49 @@ def test_assignment_and_resolution(svc):
     assert svc.resolve_slot("chat.planner") is None
 
 
+def test_list_assignments_project_overlay(db, svc):
+    """The chat badge reads list_assignments(project_id=...): a project's
+    project_routing override must win over the org assignment, and a chat slot
+    without a project override must read as UNSET (no org default for chat)."""
+    from models.tenancy import ProjectRouting
+    from models.assistant_thread import AssistantProjectModel
+    # ProjectRouting.project_id FKs assistant_projects.id — create that table too
+    # so the FK column type resolves during DDL generation.
+    AssistantProjectModel.__table__.create(bind=db.get_bind())
+    ProjectRouting.__table__.create(bind=db.get_bind())
+
+    p = svc.create_provider(ProviderCreate(name="Anthropic", provider_type="anthropic", api_key="k"))
+    opus = svc.create_model(ProviderModelCreate(provider_id=p.id, model_id="claude-opus-4-8", capability="chat"))
+    qwen = svc.create_model(ProviderModelCreate(provider_id=p.id, model_id="qwen3:14b", capability="chat"))
+    emb = svc.create_model(ProviderModelCreate(provider_id=p.id, model_id="text-embed", capability="embeddings"))
+
+    # Org-level: chat.planner→qwen, embeddings→emb.
+    svc.set_assignment("chat.planner", qwen.id)
+    svc.set_assignment("embeddings", emb.id)
+
+    # Project 'proj-1' overrides chat.planner→opus.
+    db.add(ProjectRouting(project_id="proj-1", slot="chat.planner", provider_model_id=opus.id))
+    db.commit()
+
+    def model_for(rows, slot):
+        return next((r.model_id for r in rows if r.slot == slot), "MISSING")
+
+    # Org view (no project): shows the org assignment (the old badge behaviour).
+    org_rows = svc.list_assignments()
+    assert model_for(org_rows, "chat.planner") == "qwen3:14b"
+
+    # Project view: the override wins → Opus, not qwen (this is the bug fix).
+    proj_rows = svc.list_assignments(project_id="proj-1")
+    assert model_for(proj_rows, "chat.planner") == "claude-opus-4-8"
+    # Infra slot still inherits the org assignment.
+    assert model_for(proj_rows, "embeddings") == "text-embed"
+
+    # A project WITHOUT a chat override → chat slot reads as unset (no org default).
+    other_rows = svc.list_assignments(project_id="proj-2")
+    planner = next((r for r in other_rows if r.slot == "chat.planner"), None)
+    assert planner is None or planner.provider_model_id is None
+
+
 def test_planner_native_vision_model(svc):
     # Vision-capable model on the planner slot → native multimodal passthrough.
     p = svc.create_provider(ProviderCreate(name="Anthropic", provider_type="anthropic", api_key="k"))

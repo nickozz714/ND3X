@@ -173,3 +173,33 @@ def test_board_pull_emits_iterable_and_claims(monkeypatch, db):
     # Claimed → moved to doing, so a second pull of 'todo' returns the rest.
     assert len(svc.pull(status="todo", limit=10)) == 2
     assert len(svc.list_items(status="doing")) == 2
+
+
+# ── tenant scoping (regressie: E2E vond cross-tenant board-mutatie by-id) ─────
+def test_by_id_writes_are_tenant_scoped(db):
+    svc = BoardService(db)
+    a = svc.create_item(BoardItemCreate(title="A item"), actor="user", project_id="proj-A")
+    b = svc.create_item(BoardItemCreate(title="B item"), actor="user", project_id="proj-B")
+
+    # Zonder scope (interne callers: board__*-tools, reconcile) → ongewijzigd gedrag.
+    assert svc.get_item(a.id) is not None
+    assert svc.get_item(b.id) is not None
+
+    # Met project_scope mag je ALLEEN je eigen project raken; een vreemd id → None.
+    assert svc.get_item(b.id, project_scope="proj-A") is None
+    assert svc.get_item(a.id, project_scope="proj-A") is not None
+
+    # update/delete van een ander project worden geweigerd (→ None/False → 404).
+    assert svc.update_item(b.id, BoardItemUpdate(status="done"), project_scope="proj-A") is None
+    assert svc.get_item(b.id).status != "done"          # niet gemuteerd
+    assert svc.delete_item(b.id, project_scope="proj-A") is False
+    assert svc.get_item(b.id) is not None                # niet verwijderd
+
+    # Eigen project werkt wél.
+    assert svc.update_item(a.id, BoardItemUpdate(status="done"), project_scope="proj-A") is not None
+    assert svc.delete_item(a.id, project_scope="proj-A") is True
+
+    # Een falsy scope (geen actief project) raakt alleen org-gedeelde (NULL) items.
+    shared = svc.create_item(BoardItemCreate(title="shared"), actor="user", project_id=None)
+    assert svc.get_item(shared.id, project_scope=None) is not None
+    assert svc.get_item(b.id, project_scope=None) is None

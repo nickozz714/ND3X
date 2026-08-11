@@ -22,6 +22,7 @@ class SystemCognitionQueryService:
         scope: Optional[str] = None,
         thread_id: Optional[str] = None,
         project_id: Optional[str] = None,
+        project_only: bool = False,
         limit: int = 50,
         offset: int = 0,
     ) -> Dict[str, Any]:
@@ -93,7 +94,16 @@ class SystemCognitionQueryService:
                 )
 
                 if project_id:
-                    filters.append(MemoryModel.project_id == project_id)
+                    # Project view: this project's rows; with project_only the
+                    # project-less rows (global scope) are hidden, otherwise
+                    # they are included so nothing becomes invisible. Phase 7.
+                    if project_only:
+                        filters.append(MemoryModel.project_id == project_id)
+                    else:
+                        filters.append(
+                            (MemoryModel.project_id == project_id)
+                            | (MemoryModel.project_id.is_(None))
+                        )
 
                 for f in filters:
                     stmt = stmt.where(f)
@@ -166,6 +176,7 @@ class SystemCognitionQueryService:
         scope: Optional[str] = None,
         thread_id: Optional[str] = None,
         project_id: Optional[str] = None,
+        project_only: bool = False,
         limit: int = 50,
         offset: int = 0,
     ) -> Dict[str, Any]:
@@ -243,7 +254,16 @@ class SystemCognitionQueryService:
                 if thread_id:
                     filters.append(BeliefModel.thread_id == thread_id)
                 if project_id:
-                    filters.append(BeliefModel.project_id == project_id)
+                    # Project view: this project's rows; with project_only the
+                    # project-less rows (global scope) are hidden, otherwise
+                    # they are included so nothing becomes invisible. Phase 7.
+                    if project_only:
+                        filters.append(BeliefModel.project_id == project_id)
+                    else:
+                        filters.append(
+                            (BeliefModel.project_id == project_id)
+                            | (BeliefModel.project_id.is_(None))
+                        )
 
                 log.debugx(
                     "Belief query filters opgebouwd",
@@ -318,6 +338,7 @@ class SystemCognitionQueryService:
         depth: Optional[str] = None,
         thread_id: Optional[str] = None,
         project_id: Optional[str] = None,
+        project_only: bool = False,
         scope: Optional[str] = None,
         limit: int = 50,
         offset: int = 0,
@@ -385,7 +406,16 @@ class SystemCognitionQueryService:
                     filters.append(CuriosityJobModel.thread_id == thread_id)
 
                 if project_id:
-                    filters.append(CuriosityJobModel.project_id == project_id)
+                    # Project view: this project's rows; with project_only the
+                    # project-less rows (global scope) are hidden, otherwise
+                    # they are included so nothing becomes invisible. Phase 7.
+                    if project_only:
+                        filters.append(CuriosityJobModel.project_id == project_id)
+                    else:
+                        filters.append(
+                            (CuriosityJobModel.project_id == project_id)
+                            | (CuriosityJobModel.project_id.is_(None))
+                        )
 
                 if scope:
                     filters.append(CuriosityJobModel.scope == scope)
@@ -454,50 +484,67 @@ class SystemCognitionQueryService:
         )
         return result
 
-    async def get_overview(self) -> Dict[str, Any]:
-        log.infox("System cognition overview ophalen gestart")
+    async def get_overview(
+        self,
+        *,
+        project_id: Optional[str] = None,
+        project_only: bool = False,
+    ) -> Dict[str, Any]:
+        log.infox("System cognition overview ophalen gestart", project_id=project_id)
+
+        def _scope(stmt, model):
+            # Same visibility rules as the listings: strict project view hides
+            # project-less (global) rows; inclusive view counts them too.
+            if not project_id:
+                return stmt
+            if project_only:
+                return stmt.where(model.project_id == project_id)
+            return stmt.where((model.project_id == project_id) | (model.project_id.is_(None)))
 
         def _run():
             log.debugx("System cognition overview database query gestart")
             db = SessionLocal()
             try:
-                memories = db.execute(select(func.count()).select_from(MemoryModel)).scalar_one()
+                memories = db.execute(_scope(
+                    select(func.count()).select_from(MemoryModel), MemoryModel)).scalar_one()
                 log.debugx(
                     "System cognition overview memory count bepaald",
                     memories=memories,
                 )
 
-                beliefs = db.execute(select(func.count()).select_from(BeliefModel)).scalar_one()
+                beliefs = db.execute(_scope(
+                    select(func.count()).select_from(BeliefModel), BeliefModel)).scalar_one()
                 log.debugx(
                     "System cognition overview belief count bepaald",
                     beliefs=beliefs,
                 )
 
-                jobs = db.execute(select(func.count()).select_from(CuriosityJobModel)).scalar_one()
+                jobs = db.execute(_scope(
+                    select(func.count()).select_from(CuriosityJobModel), CuriosityJobModel)).scalar_one()
                 log.debugx(
                     "System cognition overview job count bepaald",
                     curiosity_jobs=jobs,
                 )
 
-                queued_jobs = db.execute(
-                    select(func.count()).select_from(CuriosityJobModel).where(CuriosityJobModel.status == "queued")
-                ).scalar_one()
+                queued_jobs = db.execute(_scope(
+                    select(func.count()).select_from(CuriosityJobModel).where(CuriosityJobModel.status == "queued"),
+                    CuriosityJobModel)).scalar_one()
                 log.debugx(
                     "System cognition overview queued job count bepaald",
                     queued_jobs=queued_jobs,
                 )
 
-                running_jobs = db.execute(
-                    select(func.count()).select_from(CuriosityJobModel).where(CuriosityJobModel.status == "running")
-                ).scalar_one()
+                running_jobs = db.execute(_scope(
+                    select(func.count()).select_from(CuriosityJobModel).where(CuriosityJobModel.status == "running"),
+                    CuriosityJobModel)).scalar_one()
                 log.debugx(
                     "System cognition overview running job count bepaald",
                     running_jobs=running_jobs,
                 )
 
-                failed_jobs = db.execute(
-                    select(func.count()).select_from(CuriosityJobModel).where(CuriosityJobModel.status == "failed")
-                ).scalar_one()
+                failed_jobs = db.execute(_scope(
+                    select(func.count()).select_from(CuriosityJobModel).where(CuriosityJobModel.status == "failed"),
+                    CuriosityJobModel)).scalar_one()
                 log.debugx(
                     "System cognition overview failed job count bepaald",
                     failed_jobs=failed_jobs,

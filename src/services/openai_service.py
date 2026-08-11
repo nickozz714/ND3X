@@ -25,6 +25,7 @@ from component.config import settings
 from services.openai_usage_control import (
     estimate_openai_request_usage,
     is_context_length_error,
+    is_quota_exhausted_error,
     is_rate_limit_error,
     sleep_for_rate_limit_retry,
     GLOBAL_OPENAI_RATE_LIMITER,
@@ -556,6 +557,22 @@ class OpenAIResponsesService:
                             )
                             raise
 
+                        if is_quota_exhausted_error(e):
+                            # Not transient: retrying a dead account only makes the
+                            # chat look frozen. Fail fast with an actionable message.
+                            log.errorx(
+                                "responses:quota_exhausted",
+                                trace_id=trace_id,
+                                session_id=session_id,
+                                model=req.get("model"),
+                                error=str(e)[:500],
+                            )
+                            raise RuntimeError(
+                                "OpenAI-tegoed is op (insufficient_quota). Voeg credits toe "
+                                "aan het OpenAI-account of wijs in AI Models een ander model "
+                                "toe aan de chat-slot."
+                            ) from e
+
                         if is_rate_limit_error(e) and attempt < max_attempts:
                             waited_s = await sleep_for_rate_limit_retry(
                                 exc=e,
@@ -863,6 +880,92 @@ class OpenAIResponsesService:
             delta_count=delta_count,
             total_delta_len=total_delta_len,
         )
+
+    @staticmethod
+    def _reasoning_summary_supported(model_id: str) -> bool:
+        """Whether this OpenAI model exposes reasoning summaries (catalog-based —
+        no hardcoded model lists). Unknown model → False (safe: no extra param)."""
+        try:
+            from services.providers.model_catalog import enrich
+            return "reasoning" in str(enrich("openai", model_id).get("good_for") or "").lower()
+        except Exception:  # noqa: BLE001 — capability lookup is best-effort
+            return False
+
+    def ask_stream_events(
+        self,
+        user_input: Union[str, List[Dict[str, str]]],
+        *,
+        model: Optional[str] = None,
+        instructions: Optional[str] = None,
+        tools: Optional[List[Dict[str, Any]]] = None,
+        tool_resources: Optional[Dict[str, Any]] = None,
+        max_output_tokens: Optional[int] = None,
+        metadata: Optional[Dict[str, str]] = None,
+        **_ignored: Any,
+    ) -> Iterator[Dict[str, Any]]:
+        """Typed stream: yields {"kind": "reasoning"|"text", "delta": str}.
+        For reasoning-capable models the request asks for reasoning summaries
+        (reasoning={"summary": "auto"}); their deltas stream as kind "reasoning"
+        so the chat can show the model's thinking live. Falls back to a plain
+        request when the API rejects the reasoning parameter."""
+        req = self._build_request(
+            user_input=user_input,
+            model=model,
+            instructions=instructions,
+            tools=tools,
+            tool_choice=None,
+            tool_resources=tool_resources,
+            store=False,
+            temperature=None,
+            top_p=None,
+            max_output_tokens=max_output_tokens,
+            response_format=None,
+            metadata=metadata,
+        )
+        model_id = req.get("model") or self.default_model
+        wants_reasoning = self._reasoning_summary_supported(str(model_id))
+        if wants_reasoning:
+            req["reasoning"] = {"summary": "auto"}
+            # Per-model effort override (AI Models → Reasoning effort).
+            from services.providers.reasoning_effort import configured_reasoning_effort
+            _eff = configured_reasoning_effort(str(model_id))
+            if _eff:
+                req["reasoning"]["effort"] = _eff
+        log.infox(
+            "responses:ask_stream_events_start",
+            model=model_id, wants_reasoning=wants_reasoning,
+            request_keys=list(req.keys()),
+        )
+
+        def _run(request: Dict[str, Any]) -> Iterator[Dict[str, Any]]:
+            counts: Dict[str, int] = {}
+            with self.client.responses.stream(**request) as stream:
+                for event in stream:
+                    etype = getattr(event, "type", None)
+                    counts[str(etype)] = counts.get(str(etype), 0) + 1
+                    if etype == "response.reasoning_summary_text.delta":
+                        delta = getattr(event, "delta", "")
+                        if delta:
+                            yield {"kind": "reasoning", "delta": delta}
+                    elif etype == "response.output_text.delta":
+                        delta = getattr(event, "delta", "")
+                        if delta:
+                            yield {"kind": "text", "delta": delta}
+                stream.get_final_response()
+            log.infox("responses:ask_stream_events_done", model=model_id, event_counts=counts)
+
+        try:
+            yield from _run(req)
+        except Exception as exc:  # noqa: BLE001
+            # Some models/deployments reject the reasoning parameter — retry once
+            # without it rather than failing the turn.
+            if wants_reasoning and "reasoning" in str(exc).lower():
+                log.warningx("Reasoning-parameter afgewezen; opnieuw zonder",
+                             model=model_id, error=str(exc)[:200])
+                req.pop("reasoning", None)
+                yield from _run(req)
+            else:
+                raise
 
     def retrieve(self, response_id: str) -> ResponseResult:
         log.infox(

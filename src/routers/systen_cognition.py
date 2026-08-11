@@ -2,19 +2,42 @@ from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 
+from authentication.dependencies import require_project, require_user
 from services.system_cognition.factory import create_system_cognition_service
 from services.system_cognition.system_cognition_query_service import SystemCognitionQueryService
 
-router = APIRouter(prefix="/system-cognition", tags=["system-cognition"])
+router = APIRouter(
+    prefix="/system-cognition",
+    tags=["system-cognition"],
+    dependencies=[Depends(require_user)],
+)
 
 query_service = SystemCognitionQueryService()
 
 
 @router.get("/overview")
-async def get_system_cognition_overview():
-    return await query_service.get_overview()
+async def get_system_cognition_overview(
+    project_id: Optional[str] = Query(default=None),
+    project_only: bool = Query(default=False),
+    ctx=Depends(require_project),
+):
+    # Counters follow the same project scoping as the listings, so the numbers
+    # always match what the view below them shows.
+    return await query_service.get_overview(
+        project_id=_effective_project(project_id, ctx),
+        project_only=project_only,
+    )
+
+
+# Phase 7: cognition follows the workspace — the listings default to the ACTIVE
+# project (X-ND3X-Project header, personal fallback). An explicit project_id
+# query param still overrides; project_id=all lifts the filter.
+def _effective_project(project_id: Optional[str], ctx) -> Optional[str]:
+    if project_id == "all":
+        return None
+    return project_id or getattr(ctx, "project_id", None)
 
 
 @router.get("/memories")
@@ -24,15 +47,18 @@ async def list_memories(
     scope: Optional[str] = Query(default=None),
     thread_id: Optional[str] = Query(default=None),
     project_id: Optional[str] = Query(default=None),
+    project_only: bool = Query(default=False),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
+    ctx=Depends(require_project),
 ):
     return await query_service.list_memories(
         q=q,
         type_=type_,
         scope=scope,
         thread_id=thread_id,
-        project_id=project_id,
+        project_id=_effective_project(project_id, ctx),
+        project_only=project_only,
         limit=limit,
         offset=offset,
     )
@@ -47,8 +73,10 @@ async def list_beliefs(
     scope: Optional[str] = Query(default=None),
     thread_id: Optional[str] = Query(default=None),
     project_id: Optional[str] = Query(default=None),
+    project_only: bool = Query(default=False),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
+    ctx=Depends(require_project),
 ):
     return await query_service.list_beliefs(
         q=q,
@@ -57,7 +85,8 @@ async def list_beliefs(
         status=status,
         scope=scope,
         thread_id=thread_id,
-        project_id=project_id,
+        project_id=_effective_project(project_id, ctx),
+        project_only=project_only,
         limit=limit,
         offset=offset,
     )
@@ -70,15 +99,18 @@ async def list_curiosity_jobs(
     depth: Optional[str] = Query(default=None),
     thread_id: Optional[str] = Query(default=None),
     project_id: Optional[str] = Query(default=None),
+    project_only: bool = Query(default=False),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
+    ctx=Depends(require_project),
 ):
     return await query_service.list_curiosity_jobs(
         q=q,
         status=status,
         depth=depth,
         thread_id=thread_id,
-        project_id=project_id,
+        project_id=_effective_project(project_id, ctx),
+        project_only=project_only,
         limit=limit,
         offset=offset,
     )

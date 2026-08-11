@@ -116,7 +116,7 @@ def test_gateway_config_is_not_skill_scoped(monkeypatch, db):
     _add_skill(db, "serietracker", "Guidance.")
     seen: dict = {}
 
-    def fake_write(prefix="nd3x-mcp-", skill_names=None):
+    def fake_write(prefix="nd3x-mcp-", skill_names=None, playground_id=None):
         seen["called"] = True
         seen["skill_names"] = skill_names
         return None

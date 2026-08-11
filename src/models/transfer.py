@@ -30,6 +30,7 @@ class Host(Base):
     __tablename__ = "transfer_hosts"
 
     id = Column(Integer, primary_key=True, index=True)
+    org_id = Column(Integer, nullable=True, index=True)  # tenant scope (multi-tenancy)
     hostname = Column(String(255), nullable=False)
     port = Column(Integer, nullable=True)
     description = Column(Text, nullable=True)
@@ -44,6 +45,7 @@ class Credential(Base):
     __tablename__ = "transfer_credentials"
 
     id = Column(Integer, primary_key=True, index=True)
+    org_id = Column(Integer, nullable=True, index=True)  # tenant scope (multi-tenancy)
     credential_type = Column(String(32), nullable=False)  # SFTP|FILE|OAUTH|SAS_TOKEN|ACCESS_KEY
     name = Column(String(255), nullable=True)
     username = Column(String(255), nullable=True)
@@ -66,6 +68,8 @@ class TransferRecord(Base):
     __tablename__ = "transfer_records"
 
     id = Column(String(64), primary_key=True, index=True)  # string id (e.g. uuid)
+    org_id = Column(Integer, nullable=True, index=True)  # tenant scope
+    project_id = Column(String(128), nullable=True, index=True)  # project scope (multi-tenancy phase 6)
     description = Column(Text, nullable=True)
     status = Column(String(16), nullable=False, default="INACTIVE")  # ACTIVE|INACTIVE|ERROR|FAILED
     version = Column(Integer, nullable=False, default=1)
@@ -103,6 +107,7 @@ class Parameter(Base):
     __tablename__ = "transfer_parameters"
 
     id = Column(Integer, primary_key=True, index=True)
+    org_id = Column(Integer, nullable=True, index=True)  # tenant scope (multi-tenancy)
     name = Column(String(120), nullable=False)            # the connector option key (e.g. "delay")
     display_name = Column(String(255), nullable=True)
     parameter_type = Column(String(16), nullable=False, default="VALUE")       # VALUE|BOOLEAN

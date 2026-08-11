@@ -58,12 +58,17 @@ class SetupAdmin(BaseModel):
     password: str
 
 
+class SetupOrganization(BaseModel):
+    name: str
+
+
 class InitializePayload(BaseModel):
     # base_dir present => interactive path (write bootstrap + generate secrets).
     # absent => storage already configured via env; just create the admin etc.
     base_dir: Optional[str] = None
     database: DbConfig = DbConfig()
     admin: Optional[SetupAdmin] = None  # omit when adopting a DB that has an admin
+    organization: Optional[SetupOrganization] = None  # org-naam uit de wizard
     providers: list[SetupProvider] = []
     assignments: list[SetupAssignment] = []
     settings: dict[str, str] = {}
@@ -344,6 +349,28 @@ async def initialize(payload: InitializePayload) -> dict:
                 is_active=True,
                 roles=normalize_roles(["Admin"]),
             ))
+            db.commit()
+
+        # 3b. Organisatie: de wizard levert de naam; hernoem de (default) org of
+        #     maak 'm aan. Zo start een verse install nooit met "Default
+        #     Organization" en is de org-setup meteen afgerond.
+        if payload.organization and payload.organization.name.strip():
+            import re as _re
+            from models.tenancy import Organization
+            org_name = payload.organization.name.strip()[:255]
+            slug = _re.sub(r"[^a-z0-9-]+", "-", org_name.lower()).strip("-")[:80] or "org"
+            org = db.query(Organization).order_by(Organization.id).first()
+            if org is None:
+                db.add(Organization(name=org_name, slug=slug))
+            else:
+                org.name = org_name
+                if org.slug == "default":
+                    # Slug alleen aanpassen zolang die nog de bootstrap-default is
+                    # (en de nieuwe niet botst met een andere org).
+                    taken = db.query(Organization).filter(
+                        Organization.slug == slug, Organization.id != org.id).count()
+                    if not taken:
+                        org.slug = slug
             db.commit()
 
         # 4. Providers + models, then routing-slot assignments.

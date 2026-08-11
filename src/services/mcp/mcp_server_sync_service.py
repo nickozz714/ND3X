@@ -115,6 +115,10 @@ class MCPServerSyncService:
 
                 payload = {
                     "mcp_server_id": mcp_server_id,
+                    # Tools volgen hun server: een projecteigen server levert
+                    # projecteigen tools (alleen daar zichtbaar/bruikbaar).
+                    "project_id": getattr(server, "project_id", None),
+                    "org_id": getattr(server, "org_id", None),
                     "name": remote_name,
                     "remote_name": remote_name,
                     "description": item.get("description") or "",

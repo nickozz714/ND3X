@@ -9,11 +9,11 @@ from __future__ import annotations
 
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from authentication.dependencies import require_user
+from authentication.dependencies import require_user, require_org
 from db.database import get_db
 from services.authz_service import assert_expert_role
 from services.providers.registry_service import ProviderRegistryService
@@ -45,8 +45,8 @@ def provider_presets(user=Depends(require_user)):
 
 # ── Providers ────────────────────────────────────────────────────────────────
 @router.get("", response_model=List[ProviderRead])
-def list_providers(db: Session = Depends(get_db), user=Depends(require_user)):
-    return _svc(db).list_providers()
+def list_providers(db: Session = Depends(get_db), ctx=Depends(require_org)):
+    return _svc(db).list_providers(org_id=ctx.org_id)
 
 
 @router.post("", response_model=ProviderRead)
@@ -63,12 +63,28 @@ def create_provider(data: ProviderCreate, db: Session = Depends(get_db), user=De
 # ── Provider models ──────────────────────────────────────────────────────────
 @router.get("/models", response_model=List[ProviderModelRead])
 def list_models(
+    request: Request,
     provider_id: Optional[int] = Query(None),
     capability: Optional[str] = Query(None),
+    project_filter: bool = Query(True),
     db: Session = Depends(get_db),
     user=Depends(require_user),
 ):
-    return _svc(db).list_models(provider_id=provider_id, capability=capability)
+    models = _svc(db).list_models(provider_id=provider_id, capability=capability)
+    # Project-routing: staan er voor het ACTIEVE project modellen aangezet, dan
+    # ziet de chat-picker alleen die subset (org blijft de bron; geen rijen =
+    # erven). Alleen chat-modellen — infra-slots (embeddings/voice) zijn org-breed.
+    if capability == "chat" and project_filter:
+        try:
+            from authentication.dependencies import require_project
+            from services.tenancy_service import project_enabled_model_ids
+            ctx = require_project(request, db)
+            enabled = project_enabled_model_ids(db, getattr(ctx, "project_id", None))
+            if enabled is not None:
+                models = [m for m in models if m.model_id in enabled]
+        except Exception:  # noqa: BLE001 — zonder projectcontext geen filter
+            pass
+    return models
 
 
 @router.post("/models", response_model=ProviderModelRead)
@@ -176,8 +192,17 @@ def get_model_eval(run_id: str, user=Depends(require_user)):
 
 # ── Capability assignments ───────────────────────────────────────────────────
 @router.get("/assignments", response_model=List[CapabilityAssignmentRead])
-def list_assignments(db: Session = Depends(get_db), user=Depends(require_user)):
-    return _svc(db).list_assignments()
+def list_assignments(request: Request, db: Session = Depends(get_db), user=Depends(require_user)):
+    # Project-aware: overlay the active project's routing (project_routing) on top
+    # of the org assignments so the chat badge shows what actually answers in this
+    # project. Without a project context we fall back to the org-level view.
+    project_id = None
+    try:
+        from authentication.dependencies import require_project
+        project_id = getattr(require_project(request, db), "project_id", None)
+    except Exception:  # noqa: BLE001 — no project context → org-level view
+        project_id = None
+    return _svc(db).list_assignments(project_id=project_id)
 
 
 @router.put("/assignments", response_model=CapabilityAssignmentRead)

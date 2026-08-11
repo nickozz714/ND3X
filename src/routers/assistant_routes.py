@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, status
-from authentication.dependencies import require_user
+from authentication.dependencies import require_admin_user, require_org, require_user
 from services.authz_service import assert_expert_role
 from sqlalchemy.orm import Session
 
@@ -18,7 +18,7 @@ from services.assistants.skill_service import SkillService
 
 log = get_logger(__name__)
 
-router = APIRouter(prefix="/assistants", tags=["Assistant"])
+router = APIRouter(prefix="/assistants", tags=["Assistant"], dependencies=[Depends(require_user)])
 
 
 def get_service(db: Session = Depends(get_db)) -> AssistantService:
@@ -88,13 +88,14 @@ def get_all(
     skip: int = 0,
     limit: int = 100,
     service: AssistantService = Depends(get_service),
+    ctx=Depends(require_org),
 ):
     log.infox(
         "Assistants ophalen gestart",
         skip=skip,
         limit=limit,
     )
-    result = service.get_all(skip=skip, limit=limit)
+    result = service.get_all(skip=skip, limit=limit, org_id=ctx.org_id)
     log.infox(
         "Assistants ophalen afgerond",
         skip=skip,
@@ -161,7 +162,8 @@ def get_with_relations(
     return result
 
 
-@router.post("", response_model=AssistantResponse, status_code=201)
+@router.post("", response_model=AssistantResponse, status_code=201,
+             dependencies=[Depends(require_admin_user)])
 def create(
     data: AssistantCreate,
     service: AssistantService = Depends(get_service),
@@ -183,7 +185,8 @@ def create(
     return result
 
 
-@router.put("/{assistant_id}", response_model=AssistantResponse)
+@router.put("/{assistant_id}", response_model=AssistantResponse,
+            dependencies=[Depends(require_admin_user)])
 def update(
     assistant_id: int,
     data: AssistantUpdate,
@@ -208,7 +211,7 @@ def update(
     return result
 
 
-@router.delete("/{assistant_id}")
+@router.delete("/{assistant_id}", dependencies=[Depends(require_admin_user)])
 def delete(
     assistant_id: int,
     service: AssistantService = Depends(get_service),

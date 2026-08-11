@@ -3,7 +3,7 @@ from typing import Dict, Any, Optional
 from fastapi import APIRouter, HTTPException, Query, Depends
 from fastapi import Response
 
-from authentication.dependencies import require_user
+from authentication.dependencies import require_admin_user, require_project, require_user
 from models.ui_models import (
     IngestBody, IngestStatusBody, TextUpdateRequest,
     TextDeleteRequest, MarkdownToPdfRequest,
@@ -19,10 +19,15 @@ audit = AuditService()
 # ── Text — direct via services ────────────────────────────────────────────────
 
 @router.post("/ui/ingest")
-async def ui_ingest(body: IngestBody) -> Dict[str, Any]:
+async def ui_ingest(body: IngestBody, ctx=Depends(require_project)) -> Dict[str, Any]:
     import asyncio
     import uuid
     from services.text.text_storage_service import IncomingText, IncomingCode
+
+    # Projectstempel voor het document; de async-tak erft dit via de
+    # routing-contextvar (create_task kopieert de context).
+    from services.providers.routing_context import set_routing_project
+    set_routing_project(ctx.project_id)
 
     content = body.content or ""
     if not content.strip():
@@ -49,7 +54,10 @@ async def ui_ingest(body: IngestBody) -> Dict[str, Any]:
     async_mode = body.async_mode if body.async_mode is not None else len(content) >= threshold
 
     if not async_mode:
-        result = await asyncio.to_thread(text_indexer.ingest_text, item)
+        result = await asyncio.to_thread(
+            text_indexer.ingest_text, item,
+            org_id=ctx.org_id, project_id=ctx.project_id,
+        )
         return {"status": "done", "result": result}
 
     # Async via internal tool registry (deelt job queue met text_tools)
@@ -97,11 +105,11 @@ async def text_delete(req: TextDeleteRequest) -> Dict[str, Any]:
 
 
 @router.get("/text/files")
-async def ui_text_files() -> Dict[str, Any]:
+async def ui_text_files(ctx=Depends(require_project)) -> Dict[str, Any]:
     import asyncio
     db = SessionLocal()
     try:
-        files = await asyncio.to_thread(text_storage.list_files, db)
+        files = await asyncio.to_thread(text_storage.list_files, db, ctx.project_id)
     finally:
         db.close()
     return {"ok": True, "count": len(files), "files": files}
@@ -118,7 +126,9 @@ async def ui_text_file(path: str = Query(..., description="Relative path from st
 
 # ── Audit ─────────────────────────────────────────────────────────────────────
 
-@router.get("/audit/search")
+# Audit is admin-only (besluit Nick) en toont per project; het projectfilter
+# loopt via de thread→project-koppeling.
+@router.get("/audit/search", dependencies=[Depends(require_admin_user)])
 async def audit_search(
     q: Optional[str] = Query(None),
     thread_id: Optional[str] = Query(None),
@@ -131,24 +141,32 @@ async def audit_search(
     return {"total": total, "items": items, "limit": limit, "offset": offset}
 
 
-@router.get("/audit/threads")
+@router.get("/audit/threads", dependencies=[Depends(require_admin_user)])
 async def audit_threads(
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
+    project_id: Optional[str] = Query(None),
 ) -> Dict[str, Any]:
     from sqlalchemy import select, func
     from db.database import SessionLocal
+    from models.assistant_thread import AssistantThreadModel
     from models.audit import AuditTraceEvent
 
     with SessionLocal() as db:
-        subq = (
+        stmt = (
             select(
                 AuditTraceEvent.thread_id.label("thread_id"),
                 func.min(AuditTraceEvent.ts).label("first_ts"),
                 func.max(AuditTraceEvent.ts).label("last_ts"),
                 func.count().label("count"),
             )
-            .group_by(AuditTraceEvent.thread_id)
+        )
+        if project_id:
+            stmt = stmt.join(AssistantThreadModel,
+                             AssistantThreadModel.id == AuditTraceEvent.thread_id)
+            stmt = stmt.where(AssistantThreadModel.project_id == project_id)
+        subq = (
+            stmt.group_by(AuditTraceEvent.thread_id)
             .order_by(func.max(AuditTraceEvent.ts).desc())
             .limit(limit)
             .offset(offset)
@@ -157,10 +175,10 @@ async def audit_threads(
         rows = db.execute(select(subq)).all()
 
     items = [{"thread_id": r.thread_id, "first_ts": r.first_ts, "last_ts": r.last_ts, "count": r.count} for r in rows]
-    return {"items": items, "limit": limit, "offset": offset}
+    return {"items": items, "limit": limit, "offset": offset, "project_id": project_id}
 
 
-@router.get("/audit/thread/{thread_id}")
+@router.get("/audit/thread/{thread_id}", dependencies=[Depends(require_admin_user)])
 async def audit_thread(
     thread_id: str,
     limit: int = Query(500, ge=1, le=2000),
@@ -170,7 +188,7 @@ async def audit_thread(
     return {"thread_id": thread_id, "total": total, "items": items, "limit": limit, "offset": offset}
 
 @router.post("/pdf/render")
-async def ui_markdown_to_pdf(body: MarkdownToPdfRequest) -> Dict[str, Any]:
+async def ui_markdown_to_pdf(body: MarkdownToPdfRequest, ctx=Depends(require_project)) -> Dict[str, Any]:
     import asyncio
     from services.pdf.pdf_render_service import RenderRequest, validate_properties
     from services.assistants.ask_job_callbacks import pdf_render_service
@@ -184,6 +202,7 @@ async def ui_markdown_to_pdf(body: MarkdownToPdfRequest) -> Dict[str, Any]:
         markdown=body.markdown_string,
         template=body.template or "beeminds",
         properties=body.properties,
+        project_id=ctx.project_id,
     )
     result = await asyncio.to_thread(pdf_render_service.render, req)
     return {

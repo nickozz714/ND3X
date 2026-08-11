@@ -2,11 +2,11 @@ from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from authentication.dependencies import require_user
+from authentication.dependencies import require_admin_user, require_project, require_user
 from db.database import get_db
 from services.providers.registry_service import ProviderRegistryService
 from services.usage_service import UsageService, _month_start_ts
@@ -44,9 +44,10 @@ def thread_usage(thread_id: str, model: Optional[str] = None, db: Session = Depe
 
 
 @router.get("/sessions")
-def usage_sessions(period: str = "month", db: Session = Depends(get_db)):
+def usage_sessions(period: str = "month", project_id: Optional[str] = None,
+                   db: Session = Depends(get_db), user=Depends(require_admin_user)):
     since = _month_start_ts() if period == "month" else None
-    return UsageService(db).sessions(since_ts=since)
+    return UsageService(db).sessions(since_ts=since, project_id=project_id)
 
 
 @router.get("/thread/{thread_id}/breakdown")
@@ -57,9 +58,15 @@ def thread_breakdown(thread_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/summary")
-def usage_summary(period: str = "month", db: Session = Depends(get_db)):
+def usage_summary(period: str = "month", db: Session = Depends(get_db), user=Depends(require_admin_user)):
     since = _month_start_ts() if period == "month" else None
     return UsageService(db).summary(since_ts=since)
+
+
+@router.get("/stats")
+def platform_stats(days: int = 30, db: Session = Depends(get_db)):
+    """Daily platform statistics (tokens/cost, messages, workflow reliability)."""
+    return UsageService(db).platform_stats(days=days)
 
 
 @router.get("/budget")
@@ -101,3 +108,44 @@ async def compact_thread(thread_id: str, db: Session = Depends(get_db)):
     from services.assistants.ask_job_callbacks import openai
     summary = await CompactionService(db).compact(thread_id, openai)
     return {"thread_id": thread_id, "compacted": bool(summary), "summary": summary}
+
+
+@router.get("/prompt-logs")
+def prompt_logs(
+    project_id: Optional[str] = None,
+    q: Optional[str] = None,
+    limit: int = 50,
+    offset: int = 0,
+    ctx=Depends(require_project),
+    db: Session = Depends(get_db),
+):
+    """Logged prompts + answers of the ACTIVE project (opt-in per project via
+    prompt_logging). Org-scoped; restricted projects are enforced upstream by
+    require_project. Returns newest first."""
+    from models.assistant_thread import AssistantProjectModel
+    from models.prompt_log import PromptLog
+
+    pid = (project_id or "").strip() or getattr(ctx, "project_id", None)
+    if not pid:
+        return {"items": [], "total": 0, "enabled": False}
+    p = db.get(AssistantProjectModel, pid)
+    if not p or (p.org_id is not None and p.org_id != ctx.org_id):
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    limit = max(1, min(int(limit or 50), 200))
+    offset = max(0, int(offset or 0))
+    base = db.query(PromptLog).filter(PromptLog.project_id == pid)
+    if q:
+        like = f"%{q.strip()}%"
+        base = base.filter(PromptLog.question.like(like) | PromptLog.answer.like(like))
+    total = base.count()
+    rows = (base.order_by(PromptLog.created_at.desc(), PromptLog.id.desc())
+            .limit(limit).offset(offset).all())
+    return {
+        "enabled": bool(getattr(p, "prompt_logging", False)),
+        "total": total,
+        "items": [{
+            "id": r.id, "thread_id": r.thread_id, "model": r.model,
+            "question": r.question, "answer": r.answer, "created_at": r.created_at,
+        } for r in rows],
+    }

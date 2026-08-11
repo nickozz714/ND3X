@@ -1,4 +1,5 @@
 import logging
+from sqlalchemy import or_
 from sqlalchemy.orm import Session, joinedload
 from models.tool import Tool
 from models.assistant_tool import assistant_tool
@@ -13,9 +14,29 @@ class ToolRepository:
     def __init__(self, db: Session):
         self.db = db
 
-    def get_all(self, skip: int = 0, limit: int = 100) -> list[Tool]:
+    def get_all(self, skip: int = 0, limit: int = 100, org_id: int | None = None,
+                project_id: str | None = None) -> list[Tool]:
         logger.debug("Fetching all tool (skip=%d, limit=%d)", skip, limit)
-        return self.db.query(Tool).offset(skip).limit(limit).all()
+        from models.mcp_server import MCPServer
+        q = self.db.query(Tool)
+        if org_id is not None:
+            # Tenancy: this org's tools; NULL = shared/legacy rows stay visible.
+            q = q.filter(or_(Tool.org_id == org_id, Tool.org_id.is_(None)))
+        # Tools volgen hun MCP-server: projecteigen server → alleen in dat
+        # project; org-server → alleen als hij (bij een selectie) in het
+        # project is aangezet. Geen selectie = alle org-servers (default-open).
+        if project_id:
+            from services.tenancy_service import project_mcp_server_selection
+            selection = project_mcp_server_selection(self.db, project_id)
+            q = q.join(MCPServer, MCPServer.id == Tool.mcp_server_id)
+            own = MCPServer.project_id == project_id
+            org_wide = MCPServer.project_id.is_(None)
+            if selection is not None:
+                org_wide = org_wide & MCPServer.id.in_(selection)
+            q = q.filter(or_(own, org_wide))
+        else:
+            q = q.filter(Tool.project_id.is_(None))
+        return q.offset(skip).limit(limit).all()
 
     def get_by_id(self, id: int) -> Optional[Tool]:
         logger.debug("Fetching tool by id=%s", id)
@@ -27,15 +48,19 @@ class ToolRepository:
         query = query.options(joinedload(Tool.assistants))
         return query.filter(Tool.id == id).first()
 
-    def get_all_with_relations(self, skip: int = 0, limit: int = 100) -> list[Tool]:
+    def get_all_with_relations(self, skip: int = 0, limit: int = 100, org_id: int | None = None) -> list[Tool]:
         logger.debug("Fetching all tool with relations (skip=%d, limit=%d)", skip, limit)
         query = self.db.query(Tool)
+        if org_id is not None:
+            query = query.filter(or_(Tool.org_id == org_id, Tool.org_id.is_(None)))
         query = query.options(joinedload(Tool.assistants))
         return query.offset(skip).limit(limit).all()
 
-    def create(self, data: ToolCreate) -> Tool:
+    def create(self, data: ToolCreate, org_id: int | None = None) -> Tool:
         logger.info("Creating new tool")
         db_obj = Tool(**data.model_dump(exclude_unset=True))
+        if org_id is not None and db_obj.org_id is None:
+            db_obj.org_id = org_id
         self.db.add(db_obj)
         self.db.commit()
         self.db.refresh(db_obj)

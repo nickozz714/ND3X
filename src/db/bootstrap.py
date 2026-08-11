@@ -13,6 +13,352 @@ log = get_logger(__name__)
 # ND3X_BOOTSTRAP_* / BOOTSTRAP_ADMIN_EMAIL / BOOTSTRAP_EXPERT_EMAIL path was removed.
 
 
+# Multi-tenancy phase 1 (docs/MULTI-TENANCY.md): every row in these tables gets
+# stamped with the Default Organization when its org_id is NULL. Child tables
+# (messages, skill_files, operation runs, provider_models, …) inherit the org via
+# their parent FK and are deliberately NOT stamped.
+_ORG_SCOPED_TABLES = (
+    "assistant", "assistant_projects", "assistant_threads", "skills", "tool",
+    "mcp_server", "workflow", "workflow_run", "providers", "capability_assignments",
+    "board_item", "secrets", "text_docs", "token_usage", "usage_budget",
+    "meeting_profiles", "system_memories", "system_beliefs", "system_curiosity_jobs",
+    "audit_trace_events", "notification_recipients", "mail_settings",
+    "fabric_data_agents", "repository", "slash_commands", "prompt_variable",
+    "application_settings",
+)
+
+
+async def ensure_default_organization(db: Session) -> None:
+    """Multi-tenancy phase 1: guarantee a Default Organization exists, make every
+    existing user a member of it (the first Admin becomes owner), and stamp every
+    org-scoped row that has no org yet. Idempotent — a single-org install keeps
+    behaving exactly as before; on a fresh install the setup wizard's first admin
+    becomes owner on the boot after setup."""
+    from models.authenticate import User
+    from models.tenancy import Organization, OrgMembership
+
+    org = db.query(Organization).order_by(Organization.id).first()
+    if org is None:
+        org = Organization(name="Default Organization", slug="default")
+        db.add(org)
+        db.commit()
+        db.refresh(org)
+        log.infox("Default Organization aangemaakt", org_id=org.id)
+
+    # Memberships for existing users: first Admin → owner, other Admins → admin,
+    # everyone else → member. Never touches existing memberships.
+    members = {m.user_id for m in db.query(OrgMembership).filter(OrgMembership.org_id == org.id).all()}
+    has_owner = (
+        db.query(OrgMembership)
+        .filter(OrgMembership.org_id == org.id, OrgMembership.role == "owner")
+        .count() > 0
+    )
+    added = 0
+    for u in db.query(User).order_by(User.id).all():
+        if u.id in members:
+            continue
+        roles = {str(r).lower() for r in (u.roles or [])}
+        if "admin" in roles:
+            role = "admin" if has_owner else "owner"
+            has_owner = True
+        else:
+            role = "member"
+        db.add(OrgMembership(org_id=org.id, user_id=u.id, role=role))
+        added += 1
+    if added:
+        db.commit()
+        log.infox("Org-memberships aangevuld", org_id=org.id, added=added)
+
+    # Backfill org_id on all org-scoped tables (NULL rows only).
+    stamped = 0
+    for t in _ORG_SCOPED_TABLES:
+        try:
+            res = db.execute(text(f"UPDATE {t} SET org_id = :oid WHERE org_id IS NULL"), {"oid": org.id})
+            stamped += res.rowcount or 0
+        except Exception as exc:  # noqa: BLE001 — a missing table must not sink boot
+            db.rollback()
+            log.warningx("Org-backfill overgeslagen voor tabel", table=t, error=str(exc))
+    db.commit()
+    if stamped:
+        log.infox("Org-backfill voltooid", org_id=org.id, rows=stamped)
+
+
+async def ensure_personal_projects(db: Session) -> None:
+    """Phase 6: every user gets a default "Persoonlijk" project in their org —
+    there is no project-less state anymore. The org owner's personal project
+    additionally adopts all pre-existing project-less content (board items,
+    workflows, repositories, transfer records, threads) so nothing disappears
+    when the workspace model turns on. Idempotent."""
+    import uuid as _uuid
+    from datetime import datetime, timezone
+
+    from models.assistant_thread import AssistantProjectModel
+    from models.tenancy import OrgMembership, ProjectMember
+
+    now = datetime.now(timezone.utc).isoformat()
+    memberships = db.query(OrgMembership).all()
+    personal_of: dict[tuple[int, int], str] = {}
+    for m in memberships:
+        # All candidates: marked personal (via membership) OR a user-created
+        # project literally named "Persoonlijk" this user leads — adopt those
+        # instead of creating a duplicate next to them.
+        marked = (
+            db.query(AssistantProjectModel)
+            .join(ProjectMember, ProjectMember.project_id == AssistantProjectModel.id)
+            .filter(AssistantProjectModel.org_id == m.org_id,
+                    ProjectMember.user_id == m.user_id,
+                    (AssistantProjectModel.domain == "personal")
+                    | (AssistantProjectModel.name == "Persoonlijk"))
+            .order_by(AssistantProjectModel.created_at)
+            .all()
+        )
+        if marked:
+            keeper = marked[0]
+            if keeper.domain != "personal":
+                keeper.domain = "personal"
+                db.commit()
+            # Merge duplicates into the keeper: re-point content, drop the dupe.
+            for dup in marked[1:]:
+                for table in ("assistant_threads", "board_item", "workflow",
+                              "repository", "transfer_records"):
+                    try:
+                        db.execute(text(f"UPDATE {table} SET project_id = :k WHERE project_id = :d"),
+                                   {"k": keeper.id, "d": dup.id})
+                        db.commit()
+                    except Exception:  # noqa: BLE001
+                        db.rollback()
+                db.query(ProjectMember).filter(ProjectMember.project_id == dup.id).delete()
+                db.delete(dup)
+                db.commit()
+                log.infox("Dubbel Persoonlijk-project samengevoegd",
+                          keeper=keeper.id, removed=dup.id, user_id=m.user_id)
+            personal_of[(m.org_id, m.user_id)] = keeper.id
+            continue
+        pr = AssistantProjectModel(
+            id=str(_uuid.uuid4()), name="Persoonlijk", domain="personal",
+            org_id=m.org_id, created_at=now, updated_at=now,
+        )
+        db.add(pr)
+        db.commit()
+        db.add(ProjectMember(project_id=pr.id, user_id=m.user_id, role="lead"))
+        db.commit()
+        personal_of[(m.org_id, m.user_id)] = pr.id
+        log.infox("Persoonlijk project aangemaakt", user_id=m.user_id, org_id=m.org_id)
+
+    # Adopt legacy project-less content into the org owner's personal project.
+    for m in memberships:
+        if m.role != "owner":
+            continue
+        pid = personal_of.get((m.org_id, m.user_id))
+        if not pid:
+            continue
+        adopted = 0
+        for table in ("board_item", "workflow", "repository", "transfer_records",
+                      "assistant_threads"):
+            try:
+                res = db.execute(text(
+                    f"UPDATE {table} SET project_id = :pid "
+                    f"WHERE project_id IS NULL AND (org_id = :oid OR org_id IS NULL)"
+                ), {"pid": pid, "oid": m.org_id})
+                adopted += res.rowcount or 0
+                db.commit()  # per table — one failing table must not undo the rest
+            except Exception as exc:  # noqa: BLE001
+                db.rollback()
+                log.warningx("Personal-project adoptie overgeslagen", table=table, error=str(exc))
+        if adopted:
+            log.infox("Projectloze content geadopteerd in Persoonlijk", org_id=m.org_id, rows=adopted)
+
+
+# Phase 7: a project counts as a real WORKSPACE when it has any of this content
+# or configuration of its own; otherwise it was only ever a chat folder.
+_WORKSPACE_CONTENT_TABLES = (
+    "board_item", "workflow", "repository", "transfer_records",   # content
+    "skills", "tool", "mcp_server",                               # project-owned capabilities
+    "project_skills", "project_tools", "project_members",         # grants / membership
+)
+
+
+async def migrate_folder_projects_to_categories(db: Session) -> None:
+    """Phase 7: `assistant_projects` was double-used — as the workspace project
+    AND as the chat sidebar's thread grouping. Convert legacy "chat folder"
+    projects (non-personal, NO workspace content/config of their own) into
+    thread CATEGORIES inside the org owner's personal project; their threads
+    (and thread-scoped cognition) follow. Deterministic (ordered by created_at)
+    and idempotent (a converted project is removed).
+
+    Rollout safety: dry-run by default — candidates are only LOGGED until
+    FOLDER_PROJECT_MIGRATION_APPLY=true is set."""
+    import uuid as _uuid
+    from datetime import datetime, timezone
+
+    from sqlalchemy import or_
+
+    from models.assistant_thread import (
+        AssistantProjectModel,
+        AssistantThreadModel,
+        ThreadCategoryModel,
+    )
+    from models.tenancy import OrgMembership, ProjectMember
+
+    apply_migration = bool(getattr(settings, "FOLDER_PROJECT_MIGRATION_APPLY", False))
+    now = datetime.now(timezone.utc).isoformat()
+
+    def _has_rows(table: str, project_id: str) -> bool:
+        try:
+            res = db.execute(
+                text(f"SELECT COUNT(*) FROM {table} WHERE project_id = :pid"),
+                {"pid": project_id},
+            )
+            return (res.scalar() or 0) > 0
+        except Exception:  # noqa: BLE001 — a missing table means no content
+            db.rollback()
+            return False
+
+    def _personal_project_of_org_owner(org_id: int | None) -> AssistantProjectModel | None:
+        q = (
+            db.query(AssistantProjectModel)
+            .join(ProjectMember, ProjectMember.project_id == AssistantProjectModel.id)
+            .join(OrgMembership, OrgMembership.user_id == ProjectMember.user_id)
+            .filter(AssistantProjectModel.domain == "personal",
+                    OrgMembership.role == "owner")
+        )
+        if org_id is not None:
+            q = q.filter(AssistantProjectModel.org_id == org_id,
+                         OrgMembership.org_id == org_id)
+        return q.order_by(AssistantProjectModel.created_at).first()
+
+    candidates = (
+        db.query(AssistantProjectModel)
+        .filter(or_(AssistantProjectModel.domain.is_(None),
+                    AssistantProjectModel.domain != "personal"))
+        .order_by(AssistantProjectModel.created_at)
+        .all()
+    )
+
+    converted = 0
+    for p in candidates:
+        if any(_has_rows(t, p.id) for t in _WORKSPACE_CONTENT_TABLES):
+            continue  # a real workspace project — stays a project
+        thread_count = (
+            db.query(AssistantThreadModel)
+            .filter(AssistantThreadModel.project_id == p.id)
+            .count()
+        )
+        target = _personal_project_of_org_owner(p.org_id)
+        if target is None:
+            log.warningx("Folder-project niet converteerbaar: geen persoonlijk project van de org-owner",
+                         project_id=p.id, name=p.name, org_id=p.org_id)
+            continue
+        if not apply_migration:
+            log.infox("Folder-project → categorie (DRY-RUN, zet FOLDER_PROJECT_MIGRATION_APPLY=true om toe te passen)",
+                      project_id=p.id, name=p.name, threads=thread_count, target_project=target.id)
+            continue
+
+        # Reuse an existing same-named category in the target (safety net for a
+        # previously interrupted run); otherwise append one.
+        cat = (
+            db.query(ThreadCategoryModel)
+            .filter(ThreadCategoryModel.project_id == target.id,
+                    ThreadCategoryModel.name == p.name)
+            .first()
+        )
+        if cat is None:
+            max_pos = (
+                db.query(ThreadCategoryModel)
+                .filter(ThreadCategoryModel.project_id == target.id)
+                .count()
+            )
+            cat = ThreadCategoryModel(
+                id=str(_uuid.uuid4()), project_id=target.id, name=p.name,
+                position=max_pos, created_at=now, updated_at=now,
+            )
+            db.add(cat)
+            db.flush()
+
+        db.execute(text(
+            "UPDATE assistant_threads SET project_id = :tp, category_id = :cat "
+            "WHERE project_id = :old"
+        ), {"tp": target.id, "cat": cat.id, "old": p.id})
+        # Cognition follows the threads: re-point project-scoped rows so they
+        # stay visible in the workspace the chats moved to.
+        for table in ("system_memories", "system_beliefs", "system_curiosity_jobs"):
+            try:
+                db.execute(text(f"UPDATE {table} SET project_id = :tp WHERE project_id = :old"),
+                           {"tp": target.id, "old": p.id})
+            except Exception:  # noqa: BLE001 — optional table must not sink the migration
+                db.rollback()
+        db.delete(p)
+        db.commit()
+        converted += 1
+        log.infox("Folder-project geconverteerd naar categorie",
+                  project_id=p.id, name=p.name, threads=thread_count,
+                  category_id=cat.id, target_project=target.id)
+
+    if converted:
+        log.infox("Folder-project migratie voltooid", converted=converted)
+
+
+async def backfill_cognition_project_ids(db: Session) -> None:
+    """Phase 7 follow-up: thread-scoped cognition rows historically carried NO
+    project_id (only the thread), so the project-scoped cognition view showed
+    nothing. Fill the ORIGIN project from the owning thread — cognition thread
+    ids are "cognition_<thread_id>", so the join strips that prefix. Idempotent
+    (only NULLs are filled); global-scope rows stay project-less by design;
+    rows whose thread no longer exists remain NULL (shown as unattributed)."""
+    filled = 0
+    for table in ("system_memories", "system_beliefs", "system_curiosity_jobs"):
+        try:
+            res = db.execute(text(
+                f"UPDATE {table} SET project_id = ("
+                "  SELECT t.project_id FROM assistant_threads t"
+                f"  WHERE t.id = REPLACE({table}.thread_id, 'cognition_', '')"
+                ") WHERE project_id IS NULL AND thread_id IS NOT NULL"
+                "  AND (scope IS NULL OR scope != 'global')"
+                "  AND EXISTS (SELECT 1 FROM assistant_threads t2"
+                f"    WHERE t2.id = REPLACE({table}.thread_id, 'cognition_', '')"
+                "      AND t2.project_id IS NOT NULL)"
+            ))
+            filled += res.rowcount or 0
+            db.commit()
+        except Exception as exc:  # noqa: BLE001 — best-effort, never block boot
+            db.rollback()
+            log.warningx("Cognition project-backfill overgeslagen", table=table, error=str(exc))
+
+    # Step 2 — remaining non-global rows whose thread is gone (deleted threads,
+    # pre-project history) are ADOPTED into the org owner's personal project,
+    # mirroring the phase-6 adoption of project-less content. After this the
+    # only project-less cognition is global scope — so switching projects
+    # actually changes what the cognition view shows.
+    from models.assistant_thread import AssistantProjectModel
+    from models.tenancy import OrgMembership, ProjectMember
+    adopted = 0
+    for m in db.query(OrgMembership).filter(OrgMembership.role == "owner").all():
+        personal = (
+            db.query(AssistantProjectModel)
+            .join(ProjectMember, ProjectMember.project_id == AssistantProjectModel.id)
+            .filter(AssistantProjectModel.org_id == m.org_id,
+                    AssistantProjectModel.domain == "personal",
+                    ProjectMember.user_id == m.user_id)
+            .first()
+        )
+        if personal is None:
+            continue
+        for table in ("system_memories", "system_beliefs", "system_curiosity_jobs"):
+            try:
+                res = db.execute(text(
+                    f"UPDATE {table} SET project_id = :pid"
+                    " WHERE project_id IS NULL AND (scope IS NULL OR scope != 'global')"
+                    "   AND (org_id = :oid OR org_id IS NULL)"
+                ), {"pid": personal.id, "oid": m.org_id})
+                adopted += res.rowcount or 0
+                db.commit()
+            except Exception as exc:  # noqa: BLE001
+                db.rollback()
+                log.warningx("Cognition-adoptie overgeslagen", table=table, error=str(exc))
+    if filled or adopted:
+        log.infox("Cognition project-backfill voltooid", rows=filled, adopted=adopted)
+
+
 async def ensure_user_roles_column(db: Session) -> None:
     inspector = inspect(db.bind)
     cols = {c["name"] for c in inspector.get_columns("users")}
@@ -82,7 +428,7 @@ Flow:
 Operation types for workflow__create (each: {type, name, ...fields}):
 - assistant — an agent step: { question, skill_names? } (reasoning/writing/tool work)
 - tool — one direct tool call: { tool_name, args }
-- notification — notify the user: { channel: 'ui'|'email'|'trace', subject, message, severity?, recipients?: [emails] }. Email REQUIRES mail settings (Instellingen → Mail) to be configured; without them advise 'ui'.
+- notification — notify the user: { channel: 'ui'|'email'|'trace', subject, message, severity?, recipients?: [emails and/or "team:<teamnaam>"] }. A "team:" entry expands to that team's member emails at send time. Email REQUIRES mail settings (Instellingen → Mail) to be configured; without them advise 'ui'.
 - http_request — { method, url, headers? }
 - set_variable — { variables: {k: v} } / new_thread — { variable? }
 Steps can reference earlier output via {{variables}} in their config. Richer ops (condition, for_each, sub_workflow, merge, artifact, fail) are builder-only — mention them when relevant.
@@ -525,6 +871,56 @@ async def ensure_default_assistant(db: Session) -> None:
         log.warningx("Default agent ensure mislukt", error=str(exc))
 
 
+async def migrate_org_routing_to_project_routing(db: Session) -> None:
+    """Eenmalig (vlag routing_project_migration_v1): routing is een PROJECT-
+    instelling zonder standaard — er bestaat geen org-fallback meer voor
+    chat-slots. Zodat bestaande projecten niet stilvallen krijgt elk project
+    de op dat moment geldende org-toewijzing als EIGEN projectkeuze
+    gekopieerd (alleen chat-capability slots, alleen waar het project zelf
+    nog niets heeft, en alleen binnen een eventuele projectmodel-subset).
+    Nieuwe projecten starten bewust leeg: elk project kiest z'n eigen
+    modellen in AI Models → Routing."""
+    from models.application_settings import ApplicationSetting
+    from models.assistant_thread import AssistantProjectModel
+    from models.provider import CapabilityAssignment, ProviderModel
+    from models.tenancy import ProjectModel, ProjectRouting
+
+    FLAG = "routing_project_migration_v1"
+    try:
+        if db.query(ApplicationSetting).filter(ApplicationSetting.key == FLAG).first():
+            return
+        chat_assignments = [
+            (a.slot, int(a.provider_model_id))
+            for a in db.query(CapabilityAssignment).all()
+            if a.provider_model_id is not None
+            and (m := db.get(ProviderModel, a.provider_model_id)) is not None
+            and m.capability == "chat"
+        ]
+        seeded = 0
+        if chat_assignments:
+            projects = db.query(AssistantProjectModel).filter(
+                AssistantProjectModel.is_archived.is_(False)).all()
+            for p in projects:
+                subset = {int(r.provider_model_id) for r in
+                          db.query(ProjectModel).filter(ProjectModel.project_id == p.id).all()}
+                existing = {r.slot for r in
+                            db.query(ProjectRouting).filter(ProjectRouting.project_id == p.id).all()}
+                for slot, model_pk in chat_assignments:
+                    if slot in existing:
+                        continue
+                    if subset and model_pk not in subset:
+                        continue
+                    db.add(ProjectRouting(project_id=p.id, slot=slot, provider_model_id=model_pk))
+                    seeded += 1
+        db.add(ApplicationSetting(key=FLAG, value="done"))
+        db.commit()
+        if seeded:
+            log.infox("Org-routing naar projectrouting gemigreerd", rows=seeded)
+    except Exception as exc:  # noqa: BLE001 — migratie mag de boot niet breken
+        db.rollback()
+        log.warningx("Routing-projectmigratie overgeslagen", error=str(exc)[:300])
+
+
 async def run_bootstrap(db: Session) -> None:
     # Generic add-only schema reconciliation: bring an older database up to the
     # current models (missing columns on existing tables) before anything reads
@@ -533,6 +929,14 @@ async def run_bootstrap(db: Session) -> None:
     # kept (idempotent) for clarity/history.
     from db.schema_reconciler import reconcile_schema
     reconcile_schema(db)
+    # Multi-tenancy phase 1: default org + memberships + org_id backfill (idempotent).
+    await ensure_default_organization(db)
+    await ensure_personal_projects(db)
+    # Phase 7: legacy chat-folder projects → categories (dry-run unless
+    # FOLDER_PROJECT_MIGRATION_APPLY=true).
+    await migrate_folder_projects_to_categories(db)
+    # Phase 7 follow-up: attribute thread-scoped cognition to its origin project.
+    await backfill_cognition_project_ids(db)
     await ensure_user_roles_column(db)
     await ensure_message_important_column(db)
     await ensure_message_steps_column(db)
@@ -543,6 +947,9 @@ async def run_bootstrap(db: Session) -> None:
     await ensure_provider_model_vision_column(db)
     await ensure_provider_model_num_parallel_column(db)
     await ensure_legacy_routing_slots_removed(db)
+    # Routing = projectinstelling zonder standaard: eenmalige kopie van de
+    # org-toewijzingen naar elk bestaand project (vlag-gestuurd).
+    await migrate_org_routing_to_project_routing(db)
     await ensure_meeting_profile_action_policy_column(db)
     await ensure_transfer_schedule_columns(db)
     await ensure_system_cognition_embedding_columns(db)

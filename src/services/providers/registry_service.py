@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from typing import List, Optional
 
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from component.logging import get_logger
@@ -62,8 +63,12 @@ class ProviderRegistryService:
         except Exception:  # noqa: BLE001 — quiet check (no log spam on list)
             return "unreadable"
 
-    def list_providers(self) -> List[ProviderRead]:
-        return [self._to_read(p) for p in self.db.query(Provider).order_by(Provider.id).all()]
+    def list_providers(self, org_id: int | None = None) -> List[ProviderRead]:
+        q = self.db.query(Provider)
+        if org_id is not None:
+            # Tenancy: this org's providers; NULL = shared/legacy stays visible.
+            q = q.filter(or_(Provider.org_id == org_id, Provider.org_id.is_(None)))
+        return [self._to_read(p) for p in q.order_by(Provider.id).all()]
 
     def get_provider(self, provider_id: int) -> Optional[Provider]:
         return self.db.query(Provider).filter(Provider.id == provider_id).first()
@@ -159,6 +164,7 @@ class ProviderRegistryService:
             needs_extra_guidance=m.needs_extra_guidance,
             prompt_mode=m.prompt_mode,
             num_parallel=m.num_parallel,
+            reasoning_effort=m.reasoning_effort,
         )
 
     def list_models(self, *, provider_id: Optional[int] = None, capability: Optional[str] = None) -> List[ProviderModelRead]:
@@ -204,17 +210,46 @@ class ProviderRegistryService:
         from services.providers.execution_mode import is_cli_agent_type
         return "agent" if is_cli_agent_type(provider_type) else "model"
 
-    def list_assignments(self) -> List[CapabilityAssignmentRead]:
+    def list_assignments(self, project_id: Optional[str] = None) -> List[CapabilityAssignmentRead]:
+        """Routing per slot, for the UI/badge. With ``project_id`` the PROJECT
+        routing (project_routing) is overlaid on top of the org assignment so the
+        chat badge shows what actually answers in that project — mirroring
+        ``resolve_slot``. Chat slots are pure project choices: without a project
+        override a chat slot reads as UNSET (there is no org default for chat),
+        while infra slots (embeddings/tts/…) keep inheriting the org assignment."""
+        from services.providers.capability_router import CHAT_SLOTS
+        overrides: dict = {}
+        if project_id:
+            try:
+                from models.tenancy import ProjectRouting
+                for r in (self.db.query(ProjectRouting)
+                          .filter(ProjectRouting.project_id == project_id).all()):
+                    overrides[r.slot] = r.provider_model_id
+            except Exception:  # noqa: BLE001 — routing mag nooit de badge breken
+                overrides = {}
+
+        # Union of org-assigned slots and any project-overridden slots.
+        org = {a.slot: a.provider_model_id
+               for a in self.db.query(CapabilityAssignment).all()}
+        slots = sorted(set(org) | set(overrides))
+
         out: List[CapabilityAssignmentRead] = []
-        for a in self.db.query(CapabilityAssignment).order_by(CapabilityAssignment.slot).all():
-            pm = a.provider_model
+        for slot in slots:
+            if project_id and slot in overrides:
+                pmid = overrides[slot]
+            elif project_id and slot in CHAT_SLOTS:
+                # No project override for a chat slot → unset (no org default).
+                pmid = None
+            else:
+                pmid = org.get(slot)
+            pm = self.db.get(ProviderModel, pmid) if pmid else None
             ptype = (pm.provider.provider_type if pm and pm.provider else None)
             out.append(CapabilityAssignmentRead(
-                slot=a.slot,
-                provider_model_id=a.provider_model_id,
+                slot=slot,
+                provider_model_id=pmid,
                 provider_type=ptype,
                 model_id=(pm.model_id if pm else None),
-                execution_mode=self._execution_mode(ptype, a.provider_model_id is not None),
+                execution_mode=self._execution_mode(ptype, pmid is not None),
             ))
         return out
 
@@ -396,11 +431,38 @@ class ProviderRegistryService:
             return False
 
     def resolve_slot(self, slot: str) -> Optional[ResolvedModel]:
-        """Resolve a routing slot to a concrete enabled provider+model, or None."""
-        a = self.db.query(CapabilityAssignment).filter(CapabilityAssignment.slot == slot).first()
-        if a is None or a.provider_model_id is None:
-            return None
-        pm = a.provider_model
+        """Resolve a routing slot to a concrete enabled provider+model, or None.
+        Een PROJECT-override (project_routing, gezet door projectleden) wint van
+        de org-toewijzing; geen override = het slot erft de organisatie."""
+        pm = None
+        try:
+            from services.providers.routing_context import routing_project_id
+            project_id = routing_project_id()
+            if project_id:
+                from models.tenancy import ProjectRouting
+                override = (self.db.query(ProjectRouting)
+                            .filter(ProjectRouting.project_id == project_id,
+                                    ProjectRouting.slot == slot).first())
+                if override is not None:
+                    pm = self.db.get(ProviderModel, override.provider_model_id)
+        except Exception:  # noqa: BLE001 — routing mag nooit een turn breken
+            pm = None
+        if pm is None:
+            a = self.db.query(CapabilityAssignment).filter(CapabilityAssignment.slot == slot).first()
+            if a is None or a.provider_model_id is None:
+                return None
+            pm = a.provider_model
+            # Er is GEEN standaard: routing van chat-slots is puur een
+            # projectinstelling. Binnen een projectrun zonder eigen keuze is
+            # het slot dus niet ingesteld — de org-toewijzing geldt alleen nog
+            # voor infra-slots (embeddings/transcription/tts/…) en voor paden
+            # zonder projectcontext (achtergrondtaken, boot).
+            try:
+                from services.providers.routing_context import routing_project_id
+                if routing_project_id() and pm is not None and pm.capability == "chat":
+                    return None
+            except Exception:  # noqa: BLE001 — routing mag nooit een turn breken
+                pass
         if pm is None or not pm.enabled:
             return None
         p = pm.provider

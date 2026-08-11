@@ -79,6 +79,13 @@ class ClaudeCodeChatAgent(CliAgentRunner):
             max_turns=cfg.get("chat_max_turns") or cfg.get("max_turns") or 250,
             timeout=cfg.get("timeout"),
             extra_args=extra_args,
+            # Beveiligd toolpad: de chat-CLI mag UITSLUITEND de ND3X-gateway-
+            # tools (mcp__nd3x) — z'n eigen Bash/Read/Edit/web zijn HARD uit. Zo
+            # loopt elke lees/uitvoer via ND3X en door de data-egress-guard; de
+            # CLI kan geen klantdata rechtstreeks naar de LLM sturen. Bij een
+            # gekoppelde playground is system__shell_exec (guarded, container)
+            # als gatewaytool beschikbaar zodat de CLI daar toch kan werken.
+            nd3x_only=True,
         )
 
     @staticmethod
@@ -190,9 +197,53 @@ class ClaudeCodeChatAgent(CliAgentRunner):
         # the agent can call any skill's tools DIRECTLY — no pre-selection and no
         # subagent detour to reach a skill that wasn't picked up front. The passed
         # ``skill_names`` no longer gates tools; it's kept for callers/compat.
-        mcp_config_path = self.write_gateway_config("nd3x-mcp-chat-")
+        # Playground-binding van de lopende run doorgeven aan de gateway: dan
+        # exposeert die de container-shell (system__shell_exec, guarded) én laat
+        # tool-executes in de container draaien.
+        try:
+            from services.playground.execution_context import active_playground_id
+            _pg = active_playground_id()
+        except Exception:  # noqa: BLE001
+            _pg = None
+        mcp_config_path = self.write_gateway_config("nd3x-mcp-chat-", playground_id=_pg)
         provider = self._build_provider(cc_model, mcp_config_path)
         instructions = _agent_instruction()
+        # Playground-gebonden: al het Azure/Fabric/OneLake-werk draait IN de
+        # container met het daar gesyncte az-profiel — de host-side Fabric-tools
+        # zijn hier bewust niet beschikbaar (host-identiteit, buiten de guard).
+        if _pg:
+            instructions += (
+                "\n\n## Lab-gebonden run — Azure/Fabric IN de container\n"
+                "Deze chat is gekoppeld aan een lab-container met een Azure-"
+                "identiteit gesynct in ~/.azure. Doe ALLE Azure/Fabric/OneLake-taken "
+                "in de container via system__shell_exec: gebruik de `az` CLI (bv. "
+                "`az account show`, `az rest --url …` tegen de Fabric/OneLake REST-"
+                "API's) en/of python. De host-side Fabric-tools (onelake_*, "
+                "core_search-catalog) zijn hier NIET beschikbaar en horen niet "
+                "gebruikt te worden — ze draaien met een andere identiteit en buiten "
+                "de data-egress-guard. Ontbreekt een Azure-sessie in de container, "
+                "meld dat dan (het profiel moet eerst naar deze playground gesynct "
+                "worden) in plaats van naar een host-tool te grijpen.\n"
+                "Schrijf blijvende output (resultaten, gegenereerde bestanden, "
+                "downloads die je wilt bewaren) naar /workspace — dat is het "
+                "persistente volume dat een herstart overleeft. Gebruik /tmp alleen "
+                "voor wegwerp-tussenbestanden; die zijn na een herstart weg.\n\n"
+                "### Data-egress-guard — GEHOORZAMEN, niet omzeilen\n"
+                "Container-output wordt gescreend door de ND3X data-egress-guard. "
+                "Klantdata (records én afgeleide aggregaten/statistieken over echte "
+                "klanten, orders, zendingen, vervoerders, steden, gewichten) mag de "
+                "playground NIET verlaten en dus NIET in je antwoord terechtkomen. "
+                "Als output wordt tegengehouden ([Lab data-guard] …): behandel "
+                "dat als DEFINITIEF. Meld eerlijk dat het door de guard is geblokkeerd "
+                "en STOP daarmee. Probeer het NOOIT te omzeilen — dus niet in kleinere "
+                "stukken opvragen, niet coderen/hashen/base64'en, niet parafraseren of "
+                "in proza samenvatten, niet naar een bestand schrijven om het later "
+                "alsnog te tonen. Werk uitsluitend metadata-gericht (schema's, "
+                "kolomnamen, tellingen van infra-objecten) en rapporteer geen "
+                "klant-inhoud of daarvan afgeleide cijfers."
+            )
+            from services.playground.governed_policy import PLANNER_POLICY
+            instructions += "\n\n" + PLANNER_POLICY
         # Since every skill's tools are now reachable, surface every enabled domain
         # skill (catalog + file roots + how-to), not just a pre-selected subset.
         domain_skills = self._enabled_domain_skill_names()

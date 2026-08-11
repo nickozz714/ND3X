@@ -80,6 +80,64 @@ def test_gateway_skips_disabled_server(db):
     assert mcp_gateway._list_gateway_tools(db) == []
 
 
+def _server_typed(db, name, server_type):
+    from datetime import datetime
+    srv = mcp_model.MCPServer(
+        name=name, slug=name.lower(), server_type=server_type, base_url="https://x",
+        is_enabled=True, created_at=datetime.utcnow(), updated_at=datetime.utcnow())
+    db.add(srv); db.commit()
+    return srv
+
+
+def test_gateway_playground_bound_hides_external_mcp_tools(db):
+    """In een playground-gebonden run mogen externe host-side MCP-tools (Fabric,
+    stdio/http) NIET aangeboden worden — alleen builtin/interne tools. De
+    container-shell wordt apart (build_server) toegevoegd."""
+    ext = _server_typed(db, "Fabric", "stdio")
+    builtin = _server_typed(db, "ND3X Builtins", "builtin")
+    _tool(db, ext, "onelake_list_workspaces")
+    _tool(db, ext, "core_search-catalog")
+    _tool(db, builtin, "board__create")
+    _tool(db, builtin, "system__shell_exec")  # DB-variant — bij binding weg
+
+    unbound = {t.name for t in mcp_gateway._list_gateway_tools(db)}
+    assert "onelake_list_workspaces" in unbound and "board__create" in unbound
+
+    bound = {t.name for t in mcp_gateway._list_gateway_tools(db, playground_bound=True)}
+    # Externe host-side tools weg, builtin blijft, DB-shell weg (static wint).
+    assert "onelake_list_workspaces" not in bound
+    assert "core_search-catalog" not in bound
+    assert "board__create" in bound
+    assert "system__shell_exec" not in bound
+
+
+def test_gateway_playground_allowlist_overrides_stripping(db, monkeypatch):
+    """Een per-playground allowlist (allowed_mcp/allowed_tools) laat externe MCP-
+    tools tóch toe, ondanks de standaard-uitkleding bij binding."""
+    import models.playground as pgm
+    pgm.Playground.__table__.create(bind=db.get_bind(), checkfirst=True)
+    ext = _server_typed(db, "Fabric", "stdio")
+    _tool(db, ext, "onelake_list_workspaces")
+    _tool(db, ext, "core_search-catalog")
+    from datetime import datetime
+    db.add(pgm.Playground(id="pg-allow", project_id="p1", name="P", status="running",
+                          image="python", volume_name="v", allow_network=True, ttl_hours=24,
+                          allowed_mcp=["fabric"], allowed_tools=[],
+                          created_at="2026-01-01", updated_at="2026-01-01"))
+    db.commit()
+    monkeypatch.setenv("ND3X_GATEWAY_PLAYGROUND", "pg-allow")
+
+    bound = {t.name for t in mcp_gateway._list_gateway_tools(db, playground_bound=True)}
+    # De hele Fabric-server is toegestaan → beide tools terug.
+    assert "onelake_list_workspaces" in bound and "core_search-catalog" in bound
+
+    # Nu alleen één specifieke tool toestaan.
+    p = db.get(pgm.Playground, "pg-allow")
+    p.allowed_mcp = []; p.allowed_tools = ["onelake_list_workspaces"]; db.commit()
+    bound2 = {t.name for t in mcp_gateway._list_gateway_tools(db, playground_bound=True)}
+    assert "onelake_list_workspaces" in bound2 and "core_search-catalog" not in bound2
+
+
 def test_tool_schema_normalization():
     assert mcp_gateway._tool_to_schema({"type": "object", "properties": {"a": {}}})["type"] == "object"
     # A bare properties dict is wrapped as an object schema.
@@ -156,6 +214,38 @@ def test_gateway_disabled_link_or_skill_means_always_on(db):
     _link(db, _skill(db, "off_skill", enabled=False), t2)
     names = {t.name for t in mcp_gateway._list_gateway_tools(db, set())}
     assert {"tool_disabled_link", "tool_disabled_skill"} <= names
+
+
+def test_gateway_playground_restricts_skills(db, monkeypatch):
+    """Per-lab allowed_skills beperkt de turn-skills: alleen tools van toegestane
+    skills komen door; leeg allowed_skills = geen extra restrictie."""
+    import models.playground as pgm
+    pgm.Playground.__table__.create(bind=db.get_bind(), checkfirst=True)
+    srv = _server_typed(db, "Builtins", "builtin")  # builtin → overleeft binding
+    _tool(db, srv, "board_pull")
+    t_wf = _tool(db, srv, "workflow__generate")
+    t_tr = _tool(db, srv, "transfer_create_route")
+    _link(db, _skill(db, "workflow_building"), t_wf)
+    _link(db, _skill(db, "transfer_route_building"), t_tr)
+    db.add(pgm.Playground(id="pg-skill", project_id="p1", name="P", status="running",
+                          image="python", volume_name="v", allow_network=True, ttl_hours=24,
+                          allowed_skills=["workflow_building"],
+                          created_at="2026-01-01", updated_at="2026-01-01"))
+    db.commit()
+    monkeypatch.setenv("ND3X_GATEWAY_PLAYGROUND", "pg-skill")
+
+    # De turn selecteert BEIDE skills; de lab staat alleen workflow_building toe.
+    names = {t.name for t in mcp_gateway._list_gateway_tools(
+        db, {"workflow_building", "transfer_route_building"}, playground_bound=True)}
+    assert "board_pull" in names                     # ongelinkt → altijd
+    assert "workflow__generate" in names             # toegestane skill
+    assert "transfer_create_route" not in names      # niet-toegestane skill geblokkeerd
+
+    # Leeg allowed_skills → geen extra restrictie (turn-selectie blijft leidend).
+    p = db.get(pgm.Playground, "pg-skill"); p.allowed_skills = []; db.commit()
+    names2 = {t.name for t in mcp_gateway._list_gateway_tools(
+        db, {"workflow_building", "transfer_route_building"}, playground_bound=True)}
+    assert {"workflow__generate", "transfer_create_route"} <= names2
 
 
 def test_selected_skills_env_parsing(monkeypatch):

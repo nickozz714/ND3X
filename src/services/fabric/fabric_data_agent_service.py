@@ -235,25 +235,38 @@ def _to_read(a: FabricDataAgent) -> FabricDataAgentRead:
 
 
 class FabricDataAgentService:
-    def __init__(self, db: Session):
+    """Optioneel project-gescoped (fase 6/7, default-open): een agent met
+    project_id is alleen in dat project zichtbaar/bruikbaar; NULL = org-breed.
+    Zonder scope-argument ongescoped (bestaand gedrag)."""
+
+    def __init__(self, db: Session, project_id: str | None = None):
         self.db = db
+        self.project_id = project_id
+
+    def _scoped(self):
+        q = self.db.query(FabricDataAgent)
+        if self.project_id:
+            q = q.filter((FabricDataAgent.project_id == self.project_id)
+                         | (FabricDataAgent.project_id.is_(None)))
+        return q
 
     def list(self) -> List[FabricDataAgentRead]:
-        return [_to_read(a) for a in self.db.query(FabricDataAgent).order_by(FabricDataAgent.id).all()]
+        return [_to_read(a) for a in self._scoped().order_by(FabricDataAgent.id).all()]
 
     def list_enabled(self) -> List[FabricDataAgent]:
-        return self.db.query(FabricDataAgent).filter(FabricDataAgent.enabled == True).all()  # noqa: E712
+        return self._scoped().filter(FabricDataAgent.enabled == True).all()  # noqa: E712
 
     def get(self, agent_id: int) -> Optional[FabricDataAgent]:
-        return self.db.query(FabricDataAgent).filter(FabricDataAgent.id == agent_id).first()
+        return self._scoped().filter(FabricDataAgent.id == agent_id).first()
 
     def get_by_name(self, name: str) -> Optional[FabricDataAgent]:
-        return self.db.query(FabricDataAgent).filter(FabricDataAgent.name == name).first()
+        return self._scoped().filter(FabricDataAgent.name == name).first()
 
     def create(self, data: FabricDataAgentCreate) -> FabricDataAgentRead:
         if (data.auth_method or "") not in FABRIC_AUTH_METHODS:
             raise ValueError(f"auth_method must be one of {FABRIC_AUTH_METHODS}")
         obj = FabricDataAgent(
+            project_id=self.project_id,
             name=data.name, display_name=data.display_name, description=data.description,
             workspace_id=data.workspace_id, data_agent_id=data.data_agent_id,
             api_version=data.api_version, auth_method=data.auth_method,

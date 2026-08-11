@@ -71,6 +71,7 @@ class Provider(Base):
     __tablename__ = "providers"
 
     id = Column(Integer, primary_key=True, index=True)
+    org_id = Column(Integer, nullable=True, index=True)  # tenant scope (multi-tenancy phase 1)
     name = Column(String(255), unique=True, nullable=False, index=True)
     provider_type = Column(String(64), nullable=False, index=True)
     base_url = Column(String(512), nullable=True)
@@ -133,6 +134,10 @@ class ProviderModel(Base):
     # the queue indicator; should match the Ollama server's OLLAMA_NUM_PARALLEL.
     # None → 1. Cloud models handle concurrency themselves.
     num_parallel = Column(Integer, nullable=True)
+    # Reasoning effort for models that support it: "minimal" | "low" | "medium" |
+    # "high" | "xhigh" | None → provider default (auto). Sent as reasoning.effort
+    # (OpenAI), reasoning_effort (compatible) or think-level (Ollama).
+    reasoning_effort = Column(String(16), nullable=True)
     # For local models: not_deployed | deploying | ready | error
     deploy_state = Column(String(32), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
@@ -150,6 +155,7 @@ class CapabilityAssignment(Base):
     __tablename__ = "capability_assignments"
 
     id = Column(Integer, primary_key=True, index=True)
+    org_id = Column(Integer, nullable=True, index=True)  # tenant scope (multi-tenancy phase 1)
     slot = Column(String(64), unique=True, nullable=False, index=True)
     provider_model_id = Column(
         Integer,

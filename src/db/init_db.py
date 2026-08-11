@@ -42,6 +42,10 @@ async def init_db() -> None:
     from models import board as _board_models  # noqa: F401
     from models import background_task as _background_task_models  # noqa: F401
     from models import repository as _repository_models  # noqa: F401
+    from models import tenancy as _tenancy_models  # noqa: F401
+    from models import prompt_log as _prompt_log_models  # noqa: F401
+    from models import playground as _playground_models  # noqa: F401
+    from models import azure_profile as _azure_profile_models  # noqa: F401
 
     Base.metadata.create_all(bind=get_engine())
     db = get_session_factory()()

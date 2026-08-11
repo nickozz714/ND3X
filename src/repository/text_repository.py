@@ -18,10 +18,13 @@ class TextRepository:
 
     # ── Documents ─────────────────────────────────────────────────────────────
 
-    def insert_doc(self, *, source: str, file_path: str) -> TextDocument:
+    def insert_doc(self, *, source: str, file_path: str,
+                   org_id: int | None = None, project_id: str | None = None) -> TextDocument:
         obj = TextDocument(
             source=source,
             file_path=file_path,
+            org_id=org_id,
+            project_id=project_id,
             created_at=datetime.now(timezone.utc),
         )
         self.db.add(obj)
@@ -43,7 +46,8 @@ class TextRepository:
         obj = self.db.query(TextDocument).filter(TextDocument.file_path == file_path).first()
         if not obj:
             return None
-        return {"id": obj.id, "source": obj.source, "file_path": obj.file_path, "created_at": obj.created_at}
+        return {"id": obj.id, "source": obj.source, "file_path": obj.file_path,
+                "created_at": obj.created_at, "org_id": obj.org_id, "project_id": obj.project_id}
 
     def delete_doc(self, doc_id: int) -> None:
         self.db.query(TextDocument).filter(TextDocument.id == doc_id).delete()

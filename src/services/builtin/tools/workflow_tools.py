@@ -28,7 +28,9 @@ async def workflow_list(_args: Dict[str, Any]) -> Dict[str, Any]:
     from db.database import SessionLocal
     from services.workflows.workflow_service import WorkflowService
     with SessionLocal() as db:
-        rows = WorkflowService(db).get_all(limit=1000, include_disabled=False)
+        from services.providers.routing_context import routing_project_id
+        rows = WorkflowService(db).get_all(limit=1000, include_disabled=False,
+                                           project_id=routing_project_id())
         return {
             "status": "success",
             "workflows": [

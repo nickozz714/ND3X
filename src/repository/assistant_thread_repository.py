@@ -6,7 +6,7 @@ import asyncio
 from typing import Any, Dict, Optional
 from uuid import uuid4
 
-from sqlalchemy import func, select
+from sqlalchemy import or_, func, select
 
 from db.database import SessionLocal
 from models.assistant_thread import AssistantThreadModel, AssistantThreadMessageModel
@@ -47,6 +47,7 @@ class AssistantThreadRepository:
         project_id: Optional[str] = None,
         title: Optional[str] = None,
         metadata_: Optional[Dict[str, Any]] = None,
+        org_id: Optional[int] = None,
     ) -> Dict[str, Any]:
         now = utc_now_iso()
 
@@ -56,6 +57,8 @@ class AssistantThreadRepository:
                 row = db.get(AssistantThreadModel, thread_id)
 
                 if row:
+                    if org_id and row.org_id is None:
+                        row.org_id = org_id  # migration: adopt legacy thread into the org
                     if project_id and not row.project_id:
                         row.project_id = project_id
                     if title and not row.title:
@@ -74,6 +77,7 @@ class AssistantThreadRepository:
 
                 row = AssistantThreadModel(
                     id=thread_id,
+                    org_id=org_id,
                     title=(title or "New thread")[:255],
                     summary=None,
                     project_id=project_id,
@@ -111,6 +115,7 @@ class AssistantThreadRepository:
         include_archived: bool = False,
         limit: int = 50,
         offset: int = 0,
+        org_id: Optional[int] = None,
     ) -> Dict[str, Any]:
         def _run():
             db = SessionLocal()
@@ -122,6 +127,13 @@ class AssistantThreadRepository:
 
                 if project_id:
                     filters.append(AssistantThreadModel.project_id == project_id)
+
+                if org_id is not None:
+                    # Tenancy: this org's threads. NULL rows are legacy in-flight
+                    # (the boot backfill stamps them) — keep them visible so
+                    # nothing disappears mid-migration.
+                    filters.append(or_(AssistantThreadModel.org_id == org_id,
+                                       AssistantThreadModel.org_id.is_(None)))
 
                 if not include_archived:
                     filters.append(AssistantThreadModel.is_archived.is_(False))
@@ -160,6 +172,10 @@ class AssistantThreadRepository:
         title: Optional[str] = None,
         project_id: Optional[str] = None,
         project_id_provided: bool = False,
+        category_id: Optional[str] = None,
+        category_id_provided: bool = False,
+        playground_id: Optional[str] = None,
+        playground_id_provided: bool = False,
         status: Optional[str] = None,
         is_archived: Optional[bool] = None,
         metadata_: Optional[Dict[str, Any]] = None,
@@ -178,6 +194,23 @@ class AssistantThreadRepository:
 
                 if project_id_provided:
                     row.project_id = project_id
+                    if not category_id_provided:
+                        row.category_id = None  # a category is project-local
+
+                if category_id_provided:
+                    row.category_id = category_id
+
+                if playground_id_provided:
+                    # Max 1 playground per thread en PERMANENT: zodra gezet mag
+                    # de koppeling niet meer wijzigen of losgekoppeld worden.
+                    if getattr(row, "playground_id", None):
+                        if playground_id and str(playground_id) != str(row.playground_id):
+                            from fastapi import HTTPException
+                            raise HTTPException(status_code=409,
+                                detail="Deze chat is al aan een playground gekoppeld — dat kan niet meer gewijzigd worden.")
+                        # gelijk of leeg (ontkoppelpoging) → negeren, binding blijft.
+                    else:
+                        row.playground_id = playground_id
 
                 if status is not None:
                     row.status = status
@@ -346,7 +379,10 @@ class AssistantThreadRepository:
             "id": row.id,
             "title": row.title,
             "summary": row.summary,
+            "org_id": getattr(row, "org_id", None),
             "project_id": row.project_id,
+            "category_id": getattr(row, "category_id", None),
+            "playground_id": getattr(row, "playground_id", None),
             "status": row.status,
             "is_archived": bool(row.is_archived),
             "metadata_": row.metadata_ or {},
