@@ -17,6 +17,10 @@ class ToolConfig:
     type: str = ""
     tool_instructions: str = ""
     is_enabled: bool = True
+    # Per-SKILL instructie voor deze tool (skill_tool.instructions, Skill
+    # Wizard) — anders dan tool_instructions, dat tool-globaal is. Rendert
+    # als `skill rules:` in het tool-manifest.
+    skill_instructions: str = ""
 
 
 @dataclass

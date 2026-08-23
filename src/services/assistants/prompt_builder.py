@@ -96,6 +96,12 @@ class PromptBuilder:
                 brief = self._brief_args(tool.argument)
                 if brief:
                     lines.append(f"  args: {brief}")
+            # Per-skill leidraad uit de Skill Wizard — óók in compacte/light
+            # modus: dit is precies de kennis waarvoor de gebruiker de skill
+            # heeft geconfigureerd, en hij is kort (geen schema-dump).
+            skill_rules = getattr(tool, "skill_instructions", "") or ""
+            if skill_rules:
+                lines.append(f"  skill rules: {skill_rules}")
 
             lines.append("")
 

@@ -12,7 +12,7 @@ from schemas.skill import (
     SkillCreate,
     SkillMarkdownImport,
     SkillRead,
-    SkillToolLinkRequest,
+    SkillToolLinkRequest, SkillToolsSetRequest,
     SkillUpdate, SkillWithRelations, SkillToolMiniResponse, SkillAssistantMiniResponse,
     SkillFilePayload, SkillFileUpdatePayload, SkillFileRead, SkillFileDetail,
 )
@@ -326,8 +326,28 @@ def link_tool_to_skill(
     return SkillService(db).link_tool_to_skill(
         skill_id=skill_id,
         tool_id=data.tool_id,
+        instructions=data.instructions,
         user=user,
     )
+
+
+@router.put("/{skill_id}/tools", response_model=list[SkillToolMiniResponse])
+def set_tools_for_skill(
+    skill_id: int,
+    data: SkillToolsSetRequest,
+    db: Session = Depends(get_db),
+    user=Depends(require_user),
+    ctx=Depends(require_project),
+):
+    """Wizard-submit: de volledige toolset van de skill in één keer, incl.
+    per-tool instructies. Upsert — bestaande koppel-rijen behouden hun id."""
+    _assert_skill_manageable(db, ctx, skill_id)
+    SkillService(db).set_tools_for_skill(
+        skill_id=skill_id,
+        items=[item.model_dump() for item in data.tools],
+        user=user,
+    )
+    return SkillService(db).get_tools_for_skill(skill_id)
 
 
 @router.delete("/{skill_id}/tools/{tool_id}")
