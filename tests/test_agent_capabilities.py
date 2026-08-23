@@ -28,7 +28,7 @@ from services.assistants.orchestration.pipeline_runner import _verification_find
 
 def test_schema_override_by_type():
     assert sa.schema_for_type("planner")["properties"]["action"]["enum"] == [
-        "tool_calls", "final", "ask_user", "propose_plan", "select_skills"
+        "tool_calls", "final", "ask_user", "propose_plan", "select_skills", "load_tools"
     ]
     assert sa.schema_for_type("router")["properties"]["mode"]["enum"][0] == "single"
     assert sa.schema_for_type("final_answer") == {}

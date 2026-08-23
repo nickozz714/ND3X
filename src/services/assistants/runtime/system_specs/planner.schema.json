@@ -8,7 +8,8 @@
                 "final",
                 "ask_user",
                 "propose_plan",
-                "select_skills"
+                "select_skills",
+                "load_tools"
             ]
         },
         "reason": {
@@ -24,6 +25,13 @@
                 "type": "string"
             },
             "description": "For action='select_skills': the skill name(s) from the catalog to load before continuing. Empty for every other action."
+        },
+        "load_tool_ids": {
+            "type": "array",
+            "items": {
+                "type": "integer"
+            },
+            "description": "For action='load_tools': tool_id(s) from the tool index whose full argument schemas you need before calling them. They appear as fully-specified tools on your next step. Empty for every other action."
         },
         "tool_calls": {
             "type": "array",

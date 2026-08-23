@@ -74,6 +74,14 @@ def _semantic_problems(plan: Dict[str, Any]) -> List[str]:
                 "exact skill name from the skill catalog — an empty selection does nothing."
             )
 
+    elif action == "load_tools":
+        ids = plan.get("load_tool_ids")
+        if not isinstance(ids, list) or not [i for i in ids if isinstance(i, int) and not isinstance(i, bool)]:
+            problems.append(
+                "action='load_tools' requires load_tool_ids with at least one integer "
+                "tool_id from the tool index — an empty selection does nothing."
+            )
+
     return problems
 
 
