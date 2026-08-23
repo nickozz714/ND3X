@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from component.config import settings
 from component.logging import get_logger
 from models.playground import Playground
+from services.playground.data_guard_llm import _in_docker
 from services.playground.docker_runtime import DockerRuntime
 
 log = get_logger(__name__)
@@ -58,7 +59,9 @@ IMAGE_PRESETS: List[Dict[str, str]] = [
 class PlaygroundService:
     def __init__(self, db: Session, runtime: Optional[DockerRuntime] = None) -> None:
         self.db = db
-        self.runtime = runtime or DockerRuntime()
+        self.runtime = runtime or DockerRuntime(
+            docker_bin=getattr(settings, "PLAYGROUND_DOCKER_BIN", None) or "docker",
+            network=getattr(settings, "PLAYGROUND_DOCKER_NETWORK", None))
 
     # ── queries ───────────────────────────────────────────────────────────────
 
@@ -182,7 +185,14 @@ class PlaygroundService:
         if not name:
             raise HTTPException(status_code=400, detail="Naam is verplicht")
         if not self.runtime.is_available() or not await self.runtime.daemon_up():
-            raise HTTPException(status_code=503, detail="Docker is niet beschikbaar op de server")
+            # Diagnose-rijke melding i.p.v. een blinde 503: precies vertellen
+            # wélke schakel ontbreekt (zie ook GET /playgrounds/docker/status).
+            diag = await self.docker_status()
+            raise HTTPException(status_code=503, detail=(
+                "Docker is niet beschikbaar op de server — "
+                f"cli_present={diag['cli_present']}, daemon_up={diag['daemon_up']}, "
+                f"in_container={diag['in_container']}, socket_mounted={diag['socket_mounted']}. "
+                f"{diag['hint'] or ''}").strip())
         # Omgevings-preset (python/node/java/fabric/…) wint boven een expliciete
         # image; beide leeg → default. Presets gebruiken rolling tags, dus de
         # pull hieronder levert altijd de nieuwste versie van het ecosysteem.
@@ -325,6 +335,81 @@ class PlaygroundService:
         self.db.delete(p)
         self.db.commit()
         return {"ok": True}
+
+    async def docker_status(self) -> Dict[str, Any]:
+        """Echte diagnose i.p.v. een blinde 503 — welke schakel van de
+        sibling-runtime ontbreekt er? (patroon: guard-model/status)"""
+        import os
+        cli_present = self.runtime.is_available()
+        daemon_up = cli_present and await self.runtime.daemon_up()
+        in_container = _in_docker()
+        socket_mounted = os.path.exists("/var/run/docker.sock")
+        hint = None
+        if not cli_present:
+            hint = ("docker-CLI ontbreekt in dit image — herbouw met de statische "
+                    "docker-binary (zie Dockerfile).")
+        elif not daemon_up and in_container and not socket_mounted:
+            hint = ("ND3X draait in een container zonder /var/run/docker.sock-mount — "
+                    "voeg de socket-mount toe aan docker-compose (sibling-runtime).")
+        elif not daemon_up:
+            hint = "Docker-daemon niet bereikbaar — draait Docker (Desktop) wel?"
+        return {
+            "cli_present": cli_present, "daemon_up": daemon_up,
+            "in_container": in_container, "socket_mounted": socket_mounted,
+            "docker_host": os.environ.get("DOCKER_HOST", "unix:///var/run/docker.sock"),
+            "network": getattr(self.runtime, "_network", "nd3x-labs"),
+            "hint": hint,
+        }
+
+    async def reconcile_on_start(self) -> int:
+        """DB↔daemon-verzoening bij opstart: de sibling-daemon overleeft de
+        ND3X-container, dus na een herstart kan de DB uit de pas lopen.
+        Twee kanten op: (a) DB-rijen met status 'running' waarvan de container
+        weg of gestopt is → status bijwerken; (b) gelabelde containers zonder
+        DB-rij: een DRAAIENDE wees alleen LOGGEN, nooit auto-verwijderen
+        (LabX-les: agressieve wees-opruiming verwijderde een live lab);
+        gestopte wezen worden wél opgeruimd."""
+        if not self.runtime.is_available() or not await self.runtime.daemon_up():
+            return 0
+        fixed = 0
+        try:
+            managed = await self.runtime.list_managed()
+        except Exception as exc:  # noqa: BLE001 — reconcile mag de start nooit breken
+            log.warningx("Reconcile: docker ps mislukt", error=str(exc)[:200])
+            return 0
+        by_id = {c["id"]: c for c in managed}
+        rows = (self.db.query(Playground)
+                .filter(Playground.status.in_(("running", "creating"))).all())
+        for p in rows:
+            c = by_id.get(p.container_id or "")
+            if c is None:
+                p.status = "stopped" if p.container_id else "error"
+                p.updated_at = _now_iso()
+                fixed += 1
+                log.infox("Reconcile: container weg, status bijgewerkt",
+                          playground_id=p.id, new_status=p.status)
+            elif c["state"] != "running":
+                p.status = "stopped"
+                p.updated_at = _now_iso()
+                fixed += 1
+        known_ids = {p.container_id for p in self.db.query(Playground).all() if p.container_id}
+        for c in managed:
+            if c["id"] in known_ids:
+                continue
+            if c["state"] == "running":
+                log.warningx("Reconcile: draaiende wees-container gevonden — NIET verwijderd",
+                             container=c["name"])
+            else:
+                try:
+                    await self.runtime.remove(c["id"])
+                    fixed += 1
+                    log.infox("Reconcile: gestopte wees-container opgeruimd", container=c["name"])
+                except Exception as exc:  # noqa: BLE001
+                    log.warningx("Reconcile: wees opruimen mislukt",
+                                 container=c["name"], error=str(exc)[:200])
+        if fixed:
+            self.db.commit()
+        return fixed
 
     async def expire_due(self) -> int:
         """TTL-reaper (DynamicScheduler): stop en markeer verlopen playgrounds.
