@@ -74,6 +74,7 @@ class AssistantRuntimeConfigLoader:
             type=getattr(tool, "type", "") or "",
             tool_instructions=getattr(tool, "tool_instructions", "") or "",
             is_enabled=bool(getattr(tool, "is_enabled", True)),
+            skill_instructions=getattr(tool, "skill_instructions", "") or "",
         )
 
         log.debugx(
@@ -148,7 +149,14 @@ class AssistantRuntimeConfigLoader:
             enabled_only=True,
         )
 
-        return [tool for _, tool in rows]
+        # De link (skill_tool-rij) draagt de per-skill instructie uit de
+        # Skill Wizard — die mag hier niet weggegooid worden: hang hem als
+        # attribuut aan het Tool-object zodat _tool_to_config hem oppakt.
+        out = []
+        for link, tool in rows:
+            tool.skill_instructions = getattr(link, "instructions", None) or ""
+            out.append(tool)
+        return out
 
     def _tool_ids_in_selectable_skills(self) -> set[int]:
         """Tool ids provided by at least one enabled, **user-selectable** skill

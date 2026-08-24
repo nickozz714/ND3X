@@ -9,7 +9,17 @@ elke aanroep is als los commando auditbaar. Alle methodes zijn async
 Veiligheidsregels zitten HIER, niet verspreid door de service:
 - geen host-mounts (alleen het named volume op /workspace),
 - resource-caps (--cpus/--memory/--pids-limit) en no-new-privileges altijd aan,
-- netwerk `bridge` of `none` per playground.
+- netwerk: de gedeelde user-defined bridge (PLAYGROUND_DOCKER_NETWORK, default
+  `nd3x-labs`) met een DNS-alias per playground, of `none`.
+
+Sibling-modus (ND3X zelf in een container, host-socket gemount): playgrounds
+draaien dan als broertjes op dezelfde daemon. Twee LabX-lessen zijn hier
+ingebakken: containers op een user-defined bridge zodat de api ze via
+`http://<alias>:<port>` bereikt (host-loopback-publicatie is vanuit een
+container niet routeerbaar), en `docker ps --no-trunc` bij het listen — de
+standaard 12-tekens-ids matchen nooit met de volle 64-tekens-ids die
+`docker run` teruggeeft, waardoor een reconcile een LIVE container als wees
+zou aanzien.
 """
 from __future__ import annotations
 
@@ -24,13 +34,17 @@ log = get_logger(__name__)
 _LABEL = "nd3x.playground"
 _DEFAULT_EXEC_TIMEOUT_S = 120
 _MAX_OUTPUT_CHARS = 60_000
+_DEFAULT_NETWORK = "nd3x-labs"
 
 
 class DockerRuntime:
     """Container-levenscyclus + exec voor playgrounds via de lokale daemon."""
 
-    def __init__(self, docker_bin: str = "docker") -> None:
+    def __init__(self, docker_bin: str = "docker", network: Optional[str] = None) -> None:
+        import os
         self._bin = docker_bin
+        self._network = (network or os.environ.get("PLAYGROUND_DOCKER_NETWORK")
+                         or _DEFAULT_NETWORK)
 
     async def _run_cli(
         self, *args: str, stdin: Optional[bytes] = None, timeout: float = 60.0,
@@ -78,6 +92,39 @@ class DockerRuntime:
         return sorted({l.strip() for l in out.splitlines()
                        if l.strip() and "<none>" not in l})
 
+    async def ensure_network(self) -> None:
+        """Maak het gedeelde playground-netwerk aan als het nog niet bestaat
+        (idempotent). Compose maakt het al aan; dit dekt de kale-host-run."""
+        code, _, _ = await self._run_cli("network", "inspect", self._network, timeout=10)
+        if code == 0:
+            return
+        try:
+            await self._cli_ok("network", "create", "--driver", "bridge", self._network, timeout=20)
+        except RuntimeError as exc:  # race met een parallelle create is oké
+            if "already exists" not in str(exc):
+                raise
+
+    async def list_managed(self) -> List[Dict[str, str]]:
+        """Alle door ND3X gelabelde playground-containers op de daemon, met
+        VOLLE container-ids: `--no-trunc` is verplicht — de standaard
+        12-tekens-ids matchen nooit met de 64-tekens-ids uit `docker run`,
+        waardoor een reconcile elke live container als wees zou aanzien
+        (LabX-incident: live lab verwijderd)."""
+        code, out, _ = await self._run_cli(
+            "ps", "-a", "--no-trunc",
+            "--filter", f"label={_LABEL}",
+            "--format", "{{.ID}}\t{{.Names}}\t{{.State}}",
+            timeout=20)
+        rows: List[Dict[str, str]] = []
+        if code != 0:
+            return rows
+        for line in out.splitlines():
+            parts = line.split("\t")
+            if len(parts) >= 3:
+                rows.append({"id": parts[0].strip(), "name": parts[1].strip(),
+                             "state": parts[2].strip()})
+        return rows
+
     async def create_volume(self, name: str) -> None:
         await self._cli_ok("volume", "create", "--label", _LABEL, name)
 
@@ -107,7 +154,17 @@ class DockerRuntime:
             "--memory", f"{int(mem_limit_mb)}m",
             "--pids-limit", "512",
             "--security-opt", "no-new-privileges",
-            "--network", "bridge" if allow_network else "none",
+        ]
+        if allow_network:
+            # User-defined bridge met de containernaam als DNS-alias: de api
+            # bereikt een gepubliceerde playground-poort dan als
+            # http://<name>:<port>, óók wanneer de api zelf in een container
+            # draait (waar 127.0.0.1-publicaties op de host onbereikbaar zijn).
+            await self.ensure_network()
+            args += ["--network", self._network, "--network-alias", name]
+        else:
+            args += ["--network", "none"]
+        args += [
             "-v", f"{volume}:/workspace",
             "-w", "/workspace",
         ]
@@ -143,8 +200,10 @@ class DockerRuntime:
         """Kortlevende helper-container mét netwerk op hetzelfde volume — voor
         repo-clones (en straks de publisher-sidecar). Credentials komen zo nooit
         in de agent-container; de helper wordt met --rm direct opgeruimd."""
+        await self.ensure_network()
         args = ["run", "--rm", "--label", _LABEL,
                 "--security-opt", "no-new-privileges",
+                "--network", self._network,
                 "-v", f"{volume}:/workspace", "-w", "/workspace"]
         for key, value in (env or {}).items():
             args += ["-e", f"{key}={value}"]

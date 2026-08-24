@@ -60,6 +60,11 @@ class FakeRuntime:
         self.calls.append(("ephemeral", kw))
         return ""
 
+    async def list_managed(self):
+        # Sibling-reconcile: standaard geen containers op de daemon; tests
+        # overriden dit attribuut met een lijst {id, name, state}.
+        return getattr(self, "managed", [])
+
     async def start(self, cid):
         self.calls.append(("start", cid))
 
@@ -392,3 +397,28 @@ def test_prompt_context_block_for_bound_run(db, monkeypatch):
     assert "GEEN internettoegang" in block
     assert payload["_playground_context_block"] == block   # gecachet
     assert pb._playground_context_block({}) == ""          # geen binding → leeg
+
+
+def test_reconcile_on_start_two_way(db):
+    """Sibling-reconcile: (a) DB-'running' zonder container → stopped;
+    (b) draaiende wees-container wordt NIET verwijderd (alleen gelogd) —
+    de LabX-les; (c) gestopte wees wordt wél opgeruimd."""
+    _project(db)
+    rt = FakeRuntime()
+    svc = _svc(db, runtime=rt)
+    pg = asyncio.run(svc.create(project_id="p1", name="Recon", org_id=1, created_by=1))
+
+    # (a) container verdwenen van de daemon
+    rt.managed = []
+    fixed = asyncio.run(svc.reconcile_on_start())
+    assert fixed == 1
+    assert svc.get(pg["id"]).status == "stopped"
+
+    # (b)+(c) wezen: één draaiend (blijft), één gestopt (opgeruimd)
+    rt.managed = [
+        {"id": "orphan-running", "name": "nd3x-pg-x", "state": "running"},
+        {"id": "orphan-stopped", "name": "nd3x-pg-y", "state": "exited"},
+    ]
+    fixed = asyncio.run(svc.reconcile_on_start())
+    assert ("rm", "orphan-stopped") in rt.calls
+    assert ("rm", "orphan-running") not in rt.calls

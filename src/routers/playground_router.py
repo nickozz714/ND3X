@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSock
 from sqlalchemy.orm import Session
 
 from authentication.dependencies import require_project, require_user
+from component.config import settings
 from db.database import get_db
 from services.playground.playground_service import PlaygroundService
 
@@ -125,6 +126,14 @@ async def search_registry_images(q: str = Query(..., min_length=2), ctx=Depends(
         return {"ok": True, "results": results}
     except Exception as exc:  # noqa: BLE001 — registry onbereikbaar is geen fout
         return {"ok": False, "results": [], "error": f"Docker Hub niet bereikbaar: {str(exc)[:200]}"}
+
+
+@router.get("/docker/status")
+async def docker_status(ctx=Depends(require_project), db: Session = Depends(get_db)):
+    """Sibling-runtime-diagnose: cli aanwezig, daemon bereikbaar, socket
+    gemount, in-container — mét concrete hint. De GUI toont dit i.p.v. een
+    blinde 'Docker is niet beschikbaar'-503."""
+    return await _service(db).docker_status()
 
 
 @router.get("/guard-model/status")
@@ -333,8 +342,9 @@ async def playground_terminal(websocket: WebSocket, playground_id: str, token: s
         db.close()
 
     master, slave = pty.openpty()
+    _docker_bin = getattr(settings, "PLAYGROUND_DOCKER_BIN", None) or "docker"
     proc = subprocess.Popen(
-        ["docker", "exec", "-it", "-w", "/workspace", cid,
+        [_docker_bin, "exec", "-it", "-w", "/workspace", cid,
          "sh", "-lc", "exec ${SHELL:-sh}"],
         stdin=slave, stdout=slave, stderr=slave,
         close_fds=True, start_new_session=True,

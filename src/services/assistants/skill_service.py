@@ -259,7 +259,8 @@ class SkillService:
 
         return {"success": True}
 
-    def link_tool_to_skill(self, *, skill_id: int, tool_id: int, user=None):
+    def link_tool_to_skill(self, *, skill_id: int, tool_id: int,
+                           instructions: str | None = None, user=None):
         skill_obj = self.get_by_id(skill_id)
         if _is_protected_skill_obj(skill_obj):
             from services.authz_service import assert_expert_role
@@ -273,7 +274,20 @@ class SkillService:
         return self.skill_tool_repo.link(
             skill_id=skill_id,
             tool_id=tool_id,
+            instructions=instructions,
         )
+
+    def set_tools_for_skill(self, *, skill_id: int, items: list[dict], user=None):
+        """Wizard-submit: de hele toolset (met per-tool instructies) in één
+        keer, als upsert (zie SkillToolRepository.set_for_skill)."""
+        skill_obj = self.get_by_id(skill_id)
+        if _is_protected_skill_obj(skill_obj):
+            from services.authz_service import assert_expert_role
+            assert_expert_role(user)
+        for item in items:
+            if not self.tool_repo.get_by_id(int(item["tool_id"])):
+                raise HTTPException(status_code=404, detail=f"Tool {item['tool_id']} not found")
+        return self.skill_tool_repo.set_for_skill(skill_id, items)
 
     def unlink_tool_from_skill(self, *, skill_id: int, tool_id: int, user=None):
         skill_obj = self.get_by_id(skill_id)
@@ -298,7 +312,15 @@ class SkillService:
             enabled_only=False,
         )
 
-        return [tool for _, tool in rows]
+        # Link-metadata (per-skill instructies uit de wizard) meegeven zonder
+        # het Tool-object te muteren op ORM-niveau: als attributen op een
+        # kopie, zodat SkillToolMiniResponse.link_* ze oppikt.
+        out = []
+        for link, tool in rows:
+            tool.link_id = link.id
+            tool.link_instructions = link.instructions
+            out.append(tool)
+        return out
 
     def get_assistants_for_skill(self, skill_id: int):
         self.get_by_id(skill_id)

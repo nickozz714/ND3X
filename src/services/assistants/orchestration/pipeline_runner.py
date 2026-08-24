@@ -738,6 +738,10 @@ class AssistantPipelineRunner:
         # per turn and carried across hops via the payload, like _extra_guidance.
         if "_light_mode" not in payload:
             payload["_light_mode"] = self._resolve_light_mode(model, payload)
+        # Deferred tools (CCL-gedrag): tool-index + schema's on demand + skills als
+        # guidance. Kill-switch: PLANNER_DEFERRED_TOOLS=false herstelt oud gedrag.
+        if "_deferred_tools" not in payload:
+            payload["_deferred_tools"] = bool(getattr(settings, "PLANNER_DEFERRED_TOOLS", True))
         # Koppel achtergrondtaken (task__create) aan deze run-thread. ContextVars
         # zijn per asyncio-task, dus parallelle runs blijven gescheiden.
         try:
@@ -755,8 +759,11 @@ class AssistantPipelineRunner:
         _flow_block = _flow_instruction(is_workflow_background)
         effective_instructions = f"{_base_instructions}\n\n{_flow_block}".strip() if _flow_block else _base_instructions
         try:
+            # Deferred mode: ook hier geen volle schema's — de agent laadt ze on
+            # demand (load_tools); de compacte variant houdt naam+beschrijving+args.
             _always_on = assistant.prompt_builder.render_always_on_tools_block(
-                assistant.config, compact=bool(payload.get("_light_mode"))
+                assistant.config,
+                compact=bool(payload.get("_light_mode")) or bool(payload.get("_deferred_tools")),
             )
             if _always_on:
                 effective_instructions = f"{effective_instructions}\n\n{_always_on}".strip()
@@ -1867,6 +1874,70 @@ class AssistantPipelineRunner:
                 progress_cb=progress_cb,
             )
 
+        # Deferred tools: de agent vraagt volledige schema's op voor tools uit de
+        # index. Valide ids komen in _loaded_tool_ids → volgende hop rendert hun
+        # volle schema's in het manifest. Patroon = select_skills (incl. refund).
+        if action == "load_tools":
+            requested = [
+                int(x) for x in (plan.get("load_tool_ids") or [])
+                if isinstance(x, int) and not isinstance(x, bool)
+            ]
+            valid: list[int] = []
+            if requested:
+                from db.database import SessionLocal
+                from repository.tool_repository import ToolRepository
+                _db = SessionLocal()
+                try:
+                    _repo = ToolRepository(_db)
+                    for _tid in dict.fromkeys(requested):
+                        _t = _repo.get_by_id(_tid)
+                        if _t is None or not getattr(_t, "is_enabled", True):
+                            continue
+                        _srv = getattr(_t, "mcp_server", None)
+                        if _srv is not None and not getattr(_srv, "is_enabled", True):
+                            continue
+                        valid.append(_tid)
+                finally:
+                    _db.close()
+            self.trace_fn(
+                trace,
+                thread_id=session_id,
+                turn_id=turn_id,
+                type="agent_tools_loaded",
+                summary=f"Agent loaded tool schema(s): {valid or '[]'}",
+                data={"assistant": assistant_name, "requested_tool_ids": requested,
+                      "loaded_tool_ids": valid},
+                progress_cb=progress_cb,
+            )
+            next_payload = dict(payload or {})
+            merged = sorted(
+                {int(x) for x in (payload.get("_loaded_tool_ids") or [])} | set(valid)
+            )
+            next_payload["_loaded_tool_ids"] = merged
+            next_payload.pop("_loaded_tools_cache", None)  # herbouwen met nieuwe set
+            if valid:
+                # Schema's laden is loop-overhead, geen echt werk — refund de hop
+                # (zelfde patroon als select_skills). GEEN refund bij louter
+                # ongeldige ids, anders kan een dwalend model eeuwig gratis vragen.
+                next_payload["_agent_loop_iterations"] = max(
+                    0, int(payload.get("_agent_loop_iterations") or 1) - 1
+                )
+            else:
+                next_payload["_plan_validation_feedback"] = [
+                    f"load_tools: none of load_tool_ids={requested} exist or are enabled — "
+                    "pick tool_id values that appear in the tool index."
+                ]
+            return await self.run(
+                assistant=assistant,
+                question=question,
+                model=model,
+                payload=next_payload,
+                session_id=session_id,
+                turn_id=turn_id,
+                trace=trace,
+                progress_cb=progress_cb,
+            )
+
         if action in {"final", "ask_user", "propose_plan"}:
             log.infox(
                 "Assistant pipeline direct final/ask_user pad gestart",
@@ -2118,6 +2189,41 @@ class AssistantPipelineRunner:
                 tool_calls=tool_calls,
             )
 
+        # Deferred tools: de allowlist is de VOLLEDIGE enabled-catalogus (skills
+        # ontgrendelen niets meer); de guard blijft tool_id-validatie en het
+        # mutatie-confirmatiepad doen. Per run gecachet in de payload.
+        _extra_allowed_ids: Optional[set] = None
+        _extra_allowed_names: Optional[set] = None
+        if payload.get("_deferred_tools"):
+            _cached_allow = payload.get("_deferred_allowlist")
+            if not (isinstance(_cached_allow, dict) and "ids" in _cached_allow):
+                _ids: set[int] = set()
+                _names: set[str] = set()
+                try:
+                    from db.database import SessionLocal
+                    from repository.tool_repository import ToolRepository
+                    _db = SessionLocal()
+                    try:
+                        for _t in ToolRepository(_db).get_all_with_relations(skip=0, limit=2000):
+                            if not getattr(_t, "is_enabled", True):
+                                continue
+                            _srv = getattr(_t, "mcp_server", None)
+                            if _srv is not None and not getattr(_srv, "is_enabled", True):
+                                continue
+                            if getattr(_t, "id", None) is not None:
+                                _ids.add(int(_t.id))
+                            _nm = (getattr(_t, "name", "") or "").strip()
+                            if _nm:
+                                _names.add(_nm)
+                    finally:
+                        _db.close()
+                except Exception as _e:  # noqa: BLE001 — val terug op skill-allowlist
+                    log.warningx("Deferred allowlist opbouwen mislukt", error=str(_e))
+                _cached_allow = {"ids": sorted(_ids), "names": sorted(_names)}
+                payload["_deferred_allowlist"] = _cached_allow
+            _extra_allowed_ids = set(_cached_allow.get("ids") or [])
+            _extra_allowed_names = set(_cached_allow.get("names") or [])
+
         try:
             log.debugx(
                 "Tool guard assert_tools_allowed gestart",
@@ -2130,6 +2236,8 @@ class AssistantPipelineRunner:
                 assistant.config,
                 tool_calls,
                 selected_skill_names=selected_skill_names,
+                extra_allowed_ids=_extra_allowed_ids,
+                extra_allowed_names=_extra_allowed_names,
             )
             log.debugx(
                 "Tool guard assert_tools_allowed akkoord",

@@ -127,7 +127,13 @@ class AssistantToolGuard:
         tool_calls: Iterable[Dict[str, Any]],
         *,
         selected_skill_names: Optional[list[str]] = None,
+        extra_allowed_ids: Optional[Set[int]] = None,
+        extra_allowed_names: Optional[Set[str]] = None,
     ) -> None:
+        """Valideer tool_calls tegen de allowlist. In deferred-tools-modus geeft
+        de pipeline de volledige enabled-catalogus mee via extra_allowed_* —
+        skills zijn dan guidance, geen poortwachter; de check blijft bestaan
+        voor tool_id-validatie (bestaat/enabled) en naam↔id-consistentie."""
         selected_skill_names = selected_skill_names or []
 
         allowed_ids = self.allowed_tool_ids_for(
@@ -138,6 +144,10 @@ class AssistantToolGuard:
             assistant,
             selected_skill_names=selected_skill_names,
         )
+        if extra_allowed_ids:
+            allowed_ids |= {int(x) for x in extra_allowed_ids}
+        if extra_allowed_names:
+            allowed_names |= {str(x).strip() for x in extra_allowed_names if str(x).strip()}
 
         for tc in tool_calls:
             tool = (tc.get("tool") or "").strip()

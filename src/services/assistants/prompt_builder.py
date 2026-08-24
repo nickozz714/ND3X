@@ -96,6 +96,12 @@ class PromptBuilder:
                 brief = self._brief_args(tool.argument)
                 if brief:
                     lines.append(f"  args: {brief}")
+            # Per-skill leidraad uit de Skill Wizard — óók in compacte/light
+            # modus: dit is precies de kennis waarvoor de gebruiker de skill
+            # heeft geconfigureerd, en hij is kort (geen schema-dump).
+            skill_rules = getattr(tool, "skill_instructions", "") or ""
+            if skill_rules:
+                lines.append(f"  skill rules: {skill_rules}")
 
             lines.append("")
 
@@ -107,6 +113,118 @@ class PromptBuilder:
             result_length=len(result),
         )
         return result
+
+    # ------------------------------------------------------------------
+    # Deferred tools (Claude Code CLI-gedrag): compacte index van ALLE enabled
+    # tools + volledige schema's alleen on demand (action='load_tools').
+    # ------------------------------------------------------------------
+    def _deferred_tool_catalog(self, payload: dict[str, Any]) -> list[dict[str, Any]]:
+        """Compacte catalogus (id/naam/beschrijving/arg-namen/server) van elke
+        enabled tool op een enabled MCP-server — Nectar-tools dus ook. Eén keer
+        per run opgebouwd en in de payload gecachet (hops herbouwen de prompt)."""
+        cached = payload.get("_tool_index_cache")
+        if isinstance(cached, list):
+            return cached
+        from db.database import SessionLocal
+        from repository.tool_repository import ToolRepository
+        out: list[dict[str, Any]] = []
+        db = SessionLocal()
+        try:
+            for t in ToolRepository(db).get_all_with_relations(skip=0, limit=2000):
+                if not getattr(t, "is_enabled", True):
+                    continue
+                server = getattr(t, "mcp_server", None)
+                if server is not None and not getattr(server, "is_enabled", True):
+                    continue
+                name = (t.name or "").strip()
+                if not name:
+                    continue
+                out.append({
+                    "id": int(t.id),
+                    "name": name,
+                    "description": (t.description or "").strip(),
+                    "args_brief": self._brief_args(getattr(t, "argument", None) or {}),
+                    "server": getattr(server, "name", None) or "Builtin",
+                })
+        finally:
+            db.close()
+        payload["_tool_index_cache"] = out
+        return out
+
+    def render_deferred_tool_index(
+        self, payload: dict[str, Any], *, exclude_ids: set[int]
+    ) -> str:
+        """De tool-index: per MCP-server één regel per tool (tool_id, naam,
+        beschrijving, arg-namen). Tools die al volledig in het manifest staan
+        (always-on, actieve skills, geladen via load_tools) worden overgeslagen."""
+        catalog = self._deferred_tool_catalog(payload)
+        loaded = {int(x) for x in (payload.get("_loaded_tool_ids") or [])}
+        by_server: dict[str, list[dict[str, Any]]] = {}
+        for row in catalog:
+            if row["id"] in exclude_ids or row["id"] in loaded:
+                continue
+            by_server.setdefault(row["server"], []).append(row)
+        if not by_server:
+            return ""
+        lines: list[str] = [
+            "## Tool index — ALL of these are callable by you",
+            "Every tool below may be called directly with action='tool_calls' (always include "
+            "tool_id). Skills are guidance on HOW to use tools well — they are NEVER a "
+            "precondition for being ALLOWED to use a tool. If a tool's arguments are obvious "
+            "from its name/description/args, call it directly. If you need the full argument "
+            "schema first, return action='load_tools' with the load_tool_ids you need; their "
+            "full schemas appear on your next step.",
+        ]
+        for server in sorted(by_server, key=str.lower):
+            lines.append(f"### {server}")
+            for row in by_server[server]:
+                desc = row["description"].replace("\n", " ")
+                if len(desc) > 200:
+                    desc = desc[:200] + "…"
+                entry = f"- tool_id={row['id']} {row['name']}: {desc}"
+                if row["args_brief"]:
+                    entry += f" (args: {row['args_brief']})"
+                lines.append(entry)
+        return "\n".join(lines)
+
+    def render_loaded_tools_block(self, payload: dict[str, Any]) -> str:
+        """Volledige schema's van de tools die de agent via action='load_tools'
+        heeft opgevraagd. Per unieke id-set gecachet in de payload."""
+        ids = sorted({int(x) for x in (payload.get("_loaded_tool_ids") or [])})
+        if not ids:
+            return ""
+        cache = payload.get("_loaded_tools_cache")
+        key = ",".join(str(i) for i in ids)
+        if isinstance(cache, dict) and cache.get("key") == key:
+            return cache.get("block") or ""
+        from db.database import SessionLocal
+        from repository.tool_repository import ToolRepository
+        cfgs: list[ToolConfig] = []
+        db = SessionLocal()
+        try:
+            repo = ToolRepository(db)
+            for tid in ids:
+                t = repo.get_by_id(tid)
+                if t is None or not getattr(t, "is_enabled", True):
+                    continue
+                cfgs.append(ToolConfig(
+                    id=int(t.id),
+                    name=(t.name or "").strip(),
+                    description=(t.description or "").strip(),
+                    argument=getattr(t, "argument", None) or {},
+                    tool_instructions=getattr(t, "tool_instructions", "") or "",
+                ))
+        finally:
+            db.close()
+        if not cfgs:
+            block = ""
+        else:
+            block = (
+                "## Loaded tools (full schemas — requested via load_tools)\n"
+                + self.render_tool_manifest(cfgs, compact=False)
+            )
+        payload["_loaded_tools_cache"] = {"key": key, "block": block}
+        return block
 
     def render_skill_catalog(self, assistant: AssistantConfig) -> str:
         """Selectable domain skills (name + description only) for the merged agent loop —
@@ -160,6 +278,7 @@ class PromptBuilder:
             is_workflow: bool = False,
             include_always_on: bool = True,
             light: bool = False,
+            deferred: bool = False,
     ) -> str:
         from services.assistants.runtime.system_skills import system_skill_applies
 
@@ -231,7 +350,9 @@ class PromptBuilder:
                 lines.append("Allowed tools:")
                 # Light mode: only the actively SELECTED skills keep full arg
                 # schemas; system/runtime skill tools get the brief summary.
-                skill_compact = light and kind != "selected"
+                # Deferred mode: NOOIT volle schema's hier — die laadt de agent
+                # on demand via action='load_tools'.
+                skill_compact = (light and kind != "selected") or deferred
                 lines.append(self.render_tool_manifest(
                     skill.tools, compact=skill_compact, args_brief=skill_compact,
                 ))
@@ -617,6 +738,10 @@ class PromptBuilder:
             "_history_anchor",
             # Rendered as an explicit correction block below, not as payload noise.
             "_plan_validation_feedback",
+            # Deferred-tools caches: als eigen blokken gerenderd, niet als payload-dump.
+            "_tool_index_cache",
+            "_loaded_tools_cache",
+            "_deferred_allowlist",
         }
 
         # §6 — loop accumulators. The per-hop "_last_*" are exact subsets of the "_acc_*".
@@ -682,13 +807,46 @@ class PromptBuilder:
         # the system instructions so it's sent once per request (not re-embedded in
         # every hop's user turn / accumulated in the OpenAI session). Only the
         # selected/system skills' tools (which change per hop) stay in the user prompt.
+        # Deferred tools (PLANNER_DEFERRED_TOOLS): compacte tool-index van ALLES +
+        # schema's on demand; skills zijn guidance, geen poortwachter.
+        deferred = bool(payload.get("_deferred_tools"))
         skill_manifest = self.render_skill_manifest(
             assistant,
             selected_skill_names=selected_skill_names,
             is_workflow=is_workflow,
             include_always_on=False,
             light=light,
+            deferred=deferred,
         )
+
+        deferred_index_block = ""
+        loaded_tools_block = ""
+        if deferred:
+            try:
+                # Tools die al in het manifest/instructieblok staan niet dubbel indexeren:
+                # always-on builtins + tools van gerenderde (system/geselecteerde) skills.
+                exclude_ids: set[int] = {
+                    int(t.id) for t in (assistant.tools or [])
+                    if getattr(t, "id", None) is not None and getattr(t, "is_enabled", True)
+                }
+                _selected_set = set(selected_skill_names or [])
+                for skill in assistant.skills or []:
+                    if not getattr(skill, "is_enabled", True):
+                        continue
+                    if getattr(skill, "is_system", False) or skill.name in _selected_set:
+                        for t in skill.tools or []:
+                            if getattr(t, "id", None) is not None:
+                                exclude_ids.add(int(t.id))
+                deferred_index_block = self.render_deferred_tool_index(payload, exclude_ids=exclude_ids)
+                if deferred_index_block:
+                    deferred_index_block = f"\n{deferred_index_block}\n"
+                loaded_tools_block = self.render_loaded_tools_block(payload)
+                if loaded_tools_block:
+                    loaded_tools_block = f"\n{loaded_tools_block}\n"
+            except Exception as e:  # noqa: BLE001 — index is best-effort, val terug op oud gedrag
+                log.warningx("Deferred tool-index renderen mislukt", error=str(e))
+                deferred_index_block = ""
+                loaded_tools_block = ""
 
         # Merged agent loop: when no domain skill is selected yet, show the catalog so the
         # agent can pick one itself (action='select_skills') as its first step — instead of a
@@ -698,17 +856,31 @@ class PromptBuilder:
         skill_catalog_block = ""
         select_skills_rule = ""
         if needs_skill_selection:
-            skill_catalog_block = (
-                "\nSkill catalog — load a skill with action='select_skills' (selected_skill_names) "
-                "before using its tools:\n"
-                f"{self.render_skill_catalog(assistant)}\n"
-            )
-            select_skills_rule = (
-                "- To use a domain skill's tools, FIRST return action='select_skills' with the "
-                "skill name(s) from the catalog below; their tools become available on the next "
-                "step. Builtin tools above need no selection. If the message is trivial or general "
-                "knowledge, just return action='final'.\n"
-            )
+            if deferred:
+                skill_catalog_block = (
+                    "\nSkill catalog — optional how-to guidance. Load one with "
+                    "action='select_skills' (selected_skill_names) when its instructions would "
+                    "help you use the tools well; you never NEED a skill to call a tool:\n"
+                    f"{self.render_skill_catalog(assistant)}\n"
+                )
+                select_skills_rule = (
+                    "- Skills are optional how-to guidance (instructions + per-tool tips), never a "
+                    "permission gate: every tool in the tool index is directly callable. Load a "
+                    "skill with action='select_skills' when its domain knowledge would help. If the "
+                    "message is trivial or general knowledge, just return action='final'.\n"
+                )
+            else:
+                skill_catalog_block = (
+                    "\nSkill catalog — load a skill with action='select_skills' (selected_skill_names) "
+                    "before using its tools:\n"
+                    f"{self.render_skill_catalog(assistant)}\n"
+                )
+                select_skills_rule = (
+                    "- To use a domain skill's tools, FIRST return action='select_skills' with the "
+                    "skill name(s) from the catalog below; their tools become available on the next "
+                    "step. Builtin tools above need no selection. If the message is trivial or general "
+                    "knowledge, just return action='final'.\n"
+                )
         # Corrective feedback from plan validation: the previous reply parsed but
         # failed the conformity gate — tell the model exactly what to fix.
         validation_feedback_block = ""
@@ -819,6 +991,8 @@ class PromptBuilder:
                 f"Schema: {self._light_schema_summary(assistant.schema)}\n\n"
                 "Active skills and allowed tools (builtin tools are in your system instructions):\n"
                 f"{skill_manifest}\n"
+                f"{loaded_tools_block}"
+                f"{deferred_index_block}"
                 f"{skill_catalog_block}"
                 f"{fabric_agents_block}"
                 f"{memory_block}"
@@ -828,15 +1002,29 @@ class PromptBuilder:
                 f"Payload:\n{self._safe_json(payload_for_prompt)}\n"
             )
         else:
+            if deferred:
+                tool_access_rules = (
+                    "- You may call the always-available builtin tools (in the system instructions), "
+                    "the tools listed under the active skills below, and EVERY tool in the tool "
+                    "index — the index is your full toolbox, no skill selection required.\n"
+                    "- When you're unsure about a tool's exact arguments (only names are shown in "
+                    "the index), first return action='load_tools' with its tool_id(s); the full "
+                    "schemas appear on your next step. A tool with obvious arguments may be called "
+                    "directly.\n"
+                )
+            else:
+                tool_access_rules = (
+                    "- You may call the always-available builtin tools (in the system instructions) at "
+                    "any time, plus any tools listed under the active skills below.\n"
+                    "- Do not use tools from inactive or unselected skills.\n"
+                )
             result = (
                 f"{extra_guidance_section}"
                 "You will decide what to do next using the always-available builtin tools "
                 "(listed in your system instructions) plus the active skills and tools listed below.\n\n"
                 "Rules:\n"
                 "- Every dynamic tool call MUST include tool_id.\n"
-                "- You may call the always-available builtin tools (in the system instructions) at "
-                "any time, plus any tools listed under the active skills below.\n"
-                "- Do not use tools from inactive or unselected skills.\n"
+                f"{tool_access_rules}"
                 f"{select_skills_rule}"
                 f"{missing_info_rule}"
                 "- Use Planner memory context only as background for this assistant's planning. Do not treat it as a tool result.\n\n"
@@ -845,6 +1033,8 @@ class PromptBuilder:
                 f"{self._safe_json(assistant.schema)}\n\n"
                 "Active skills and allowed tools:\n"
                 f"{skill_manifest}\n"
+                f"{loaded_tools_block}"
+                f"{deferred_index_block}"
                 f"{skill_catalog_block}"
                 f"{fabric_agents_block}"
                 f"{memory_block}"

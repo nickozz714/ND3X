@@ -95,6 +95,21 @@ class AssistantSkillLinkRequest(BaseModel):
 
 class SkillToolLinkRequest(BaseModel):
     tool_id: int
+    # Per-skill instructie voor deze tool (Skill Wizard).
+    instructions: Optional[str] = None
+
+
+class SkillToolSetItem(BaseModel):
+    tool_id: int
+    instructions: Optional[str] = None
+    is_enabled: bool = True
+
+
+class SkillToolsSetRequest(BaseModel):
+    """De volledige gewenste toolset van een skill in één keer (wizard-submit).
+    Wordt als UPSERT toegepast: bestaande koppel-rijen behouden hun id
+    (promote-check, import/export en gateway-scoping hangen eraan)."""
+    tools: list[SkillToolSetItem]
 
 
 class SkillToolMiniResponse(BaseModel):
@@ -115,6 +130,10 @@ class SkillToolMiniResponse(BaseModel):
     availability_scope: Optional[str] = None
     created_at: datetime
     updated_at: datetime
+    # Link-metadata (skill_tool-rij), niet van de Tool zelf: de per-skill
+    # instructie uit de wizard. Gevuld door SkillService.get_tools_for_skill.
+    link_id: Optional[int] = None
+    link_instructions: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
 

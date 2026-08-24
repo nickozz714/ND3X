@@ -7,12 +7,26 @@
 # Local build expects the frontend repo checked out next to this one
 # (../lovely-landing-project). For a no-clone run, use docker-compose.release.yml,
 # which pulls published ghcr.io images instead of building.
+
+networks:
+  # Gedeelde bridge voor de api-container ÉN elke playground-sibling, zodat de
+  # backend een gepubliceerde playground-poort via container-DNS kan bereiken
+  # (http://nd3x-pg-<id12>:<port>) — `-p 127.0.0.1:0:` bindt op de HOST-loopback
+  # en is vanuit de api-container niet routeerbaar. Web hangt er expliciet bij:
+  # een expliciete networks-lijst haalt een service van het default-netwerk af,
+  # dus zonder deze regel kan nginx `api` niet meer resolven (LabX-les).
+  nd3x-labs:
+    name: nd3x-labs
+    driver: bridge
+
 services:
   web:
     build:
       context: ../lovely-landing-project
       dockerfile: Dockerfile
     container_name: nd3x-web
+    networks:
+      - nd3x-labs
     ports:
       - "8080:80"
     restart: unless-stopped
@@ -24,6 +38,8 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: nd3x-api
+    networks:
+      - nd3x-labs
     # 8088 is reachable inside the compose network (web proxies to it). Exposed on
     # the host too for direct API access / debugging; remove if you don't need it.
     ports:
@@ -38,8 +54,15 @@ services:
       ND3X_BASE_DIR: /data
       # Talk to the Ollama sidecar; its models live on the ollama_models volume.
       OLLAMA_HOST: ollama:11434
+      # Sibling-runtime: de docker-CLI in dit image praat via de gemounte
+      # socket met de HOST-daemon; override voor een socket-proxy later.
+      DOCKER_HOST: ${ND3X_DOCKER_HOST:-unix:///var/run/docker.sock}
+      PLAYGROUND_DOCKER_NETWORK: nd3x-labs
     volumes:
       - nd3x_data:/data
+      # Sibling-fix voor "Docker is niet beschikbaar": de api-container start
+      # playgrounds als SIBLINGS naast zichzelf op dezelfde daemon.
+      - /var/run/docker.sock:/var/run/docker.sock
       # Host folder bind-mounted INTO the container so the agent's shell/python
       # (which run inside this container) can read & write your real files, while
       # code execution itself stays sandboxed in the container. Override the host
@@ -50,6 +73,8 @@ services:
   ollama:
     image: ollama/ollama:latest
     container_name: nd3x-ollama
+    networks:
+      - nd3x-labs
     restart: unless-stopped
     ports:
       - "11434:11434"

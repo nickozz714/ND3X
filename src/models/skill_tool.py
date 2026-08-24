@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from sqlalchemy import Boolean, Column, ForeignKey, Integer, UniqueConstraint
+from sqlalchemy import Boolean, Column, ForeignKey, Integer, Text, UniqueConstraint
 
 from db.database import Base
 
@@ -25,6 +25,12 @@ class SkillTool(Base):
     )
 
     is_enabled = Column(Boolean, nullable=False, default=True)
+
+    # Per-skill leidraad voor déze tool (Skill Wizard, issue "per Tool moet ik
+    # instructies kunnen opgeven"): hoe de agent de tool binnen deze skill
+    # hoort te gebruiken. Rendert als `skill rules:` in het tool-manifest.
+    # Nullable — schema_reconciler voegt de kolom automatisch toe bij boot.
+    instructions = Column(Text, nullable=True)
 
     __table_args__ = (
         UniqueConstraint("skill_id", "tool_id", name="uq_skill_tool"),

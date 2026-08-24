@@ -157,7 +157,12 @@ def _export_skills(db: Session, ids: Optional[List[int]]) -> List[Dict[str, Any]
             slug = getattr(server, "slug", None)
             remote = getattr(t, "remote_name", None)
             if slug and remote:
-                tool_refs.append({"mcp_server_slug": slug, "remote_name": remote})
+                ref = {"mcp_server_slug": slug, "remote_name": remote}
+                # Per-skill tool-instructie (Skill Wizard) reist mee.
+                link_instr = getattr(t, "link_instructions", None)
+                if link_instr:
+                    ref["instructions"] = link_instr
+                tool_refs.append(ref)
         files = []
         try:
             for f in files_svc.list_skill_files(sk.id):
@@ -413,7 +418,8 @@ def _import_skills(db: Session, items: List[Dict[str, Any]], user) -> List[Dict[
                     skipped += 1
                     continue
                 try:
-                    svc.link_tool_to_skill(skill_id=created.id, tool_id=tool.id, user=user)
+                    svc.link_tool_to_skill(skill_id=created.id, tool_id=tool.id,
+                                           instructions=ref.get("instructions"), user=user)
                     linked += 1
                 except Exception:  # noqa: BLE001
                     skipped += 1

@@ -181,6 +181,11 @@ class Settings(BaseModel):
     # the router choosing among assistants. This is the default; the legacy router path
     # has been retired.
     SINGLE_AGENT_MODE: bool = True
+    # Deferred tools (Claude Code CLI-gedrag): de planner ziet ALLE enabled tools als
+    # compacte index (naam+beschrijving, per MCP-server) en laadt volledige schema's
+    # on demand via action='load_tools'. Skills worden guidance i.p.v. poortwachter.
+    # Uit = oud gedrag (volle schema's + skill-gated allowlist).
+    PLANNER_DEFERRED_TOOLS: bool = True
     # 12 (was 8): the merged loop spends a hop on skill selection and multi-tool turns
     # (search → preview → inspect → read → act) need headroom. The selection hop is also
     # refunded in the loop so it doesn't eat this budget.
@@ -352,6 +357,7 @@ settings = Settings(
 
     MAX_TOOL_STEPS=_env_int("MAX_TOOL_STEPS", 3),
     SINGLE_AGENT_MODE=_env_bool("SINGLE_AGENT_MODE", True),
+    PLANNER_DEFERRED_TOOLS=_env_bool("PLANNER_DEFERRED_TOOLS", True),
     CHAT_AGENT_MAX_ITERATIONS_PER_STEP=_env_int("CHAT_AGENT_MAX_ITERATIONS_PER_STEP", 12),
     CHAT_AGENT_MAX_TOOL_CALLS_PER_STEP=_env_int("CHAT_AGENT_MAX_TOOL_CALLS_PER_STEP", 16),
     CHAT_AGENT_MAX_SAME_ERROR_REPEATS=_env_int("CHAT_AGENT_MAX_SAME_ERROR_REPEATS", 2),
