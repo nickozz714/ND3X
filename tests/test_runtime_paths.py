@@ -14,6 +14,7 @@ from component import runtime_paths
 def test_unconfigured_when_no_pointer(tmp_path, monkeypatch):
     monkeypatch.setenv("ND3X_HOME", str(tmp_path / "home"))
     monkeypatch.delenv("ND3X_BASE_DIR", raising=False)
+    monkeypatch.setattr(runtime_paths, "_CONTAINER_BASE_CANDIDATES", ())
     assert runtime_paths.active_base_dir() is None
     assert runtime_paths.load_bootstrap() is None
     assert runtime_paths.is_configured() is False
@@ -115,3 +116,53 @@ def test_bootstrap_ignored_without_base_dir_field(tmp_path, monkeypatch):
     cfg.mkdir(parents=True, exist_ok=True)
     (cfg / "bootstrap.json").write_text(json.dumps({"database": {}}), encoding="utf-8")
     assert runtime_paths.load_bootstrap() is None
+
+
+# --- container volume adoption (a recreate must not un-configure the app) -----
+
+
+def _configured_base(tmp_path) -> str:
+    """A mounted-looking base dir that already holds a bootstrap.json."""
+    base = tmp_path / "volume"
+    (base / ".nd3x").mkdir(parents=True)
+    (base / ".nd3x" / "bootstrap.json").write_text(
+        json.dumps({"base_dir": str(base), "database": {"dialect": "sqlite"}}))
+    return str(base)
+
+
+def test_adopts_a_configured_volume_when_the_pointer_is_gone(tmp_path, monkeypatch):
+    """The pointer lives in the container's writable layer, so recreating the
+    container loses it. The mounted volume is still configured — find it back
+    instead of falling into the first-time wizard on a working install."""
+    base = _configured_base(tmp_path)
+    monkeypatch.setenv("ND3X_HOME", str(tmp_path / "gone"))   # no pointer at all
+    monkeypatch.delenv("ND3X_BASE_DIR", raising=False)
+    monkeypatch.setattr(runtime_paths, "_CONTAINER_BASE_CANDIDATES", (base,))
+
+    assert runtime_paths.active_base_dir() == base
+    assert runtime_paths.is_configured() is True
+    assert runtime_paths.load_bootstrap()["database"]["dialect"] == "sqlite"
+
+
+def test_does_not_adopt_a_volume_without_a_bootstrap(tmp_path, monkeypatch):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.setenv("ND3X_HOME", str(tmp_path / "gone"))
+    monkeypatch.delenv("ND3X_BASE_DIR", raising=False)
+    monkeypatch.setattr(runtime_paths, "_CONTAINER_BASE_CANDIDATES", (str(empty),))
+    assert runtime_paths.active_base_dir() is None
+
+
+def test_env_and_pointer_still_win_over_the_volume_fallback(tmp_path, monkeypatch):
+    base = _configured_base(tmp_path)
+    home = tmp_path / "home"
+    monkeypatch.setenv("ND3X_HOME", str(home))
+    monkeypatch.delenv("ND3X_BASE_DIR", raising=False)
+    monkeypatch.setattr(runtime_paths, "_CONTAINER_BASE_CANDIDATES", (base,))
+
+    pointed = tmp_path / "pointed"
+    runtime_paths.write_bootstrap(base_dir=str(pointed), database={"dialect": "sqlite"})
+    assert runtime_paths.active_base_dir() == str(pointed)   # pointer beats the fallback
+
+    monkeypatch.setenv("ND3X_BASE_DIR", str(tmp_path / "env"))
+    assert runtime_paths.active_base_dir() == str(tmp_path / "env")  # env beats both

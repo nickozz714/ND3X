@@ -33,8 +33,32 @@ def _pointer_path() -> Path:
     return nd3x_home() / "pointer.json"
 
 
+# Mounted locations a containerised ND3X conventionally keeps its base dir on.
+# Only adopted when they actually hold a bootstrap.json (see active_base_dir).
+_CONTAINER_BASE_CANDIDATES = ("/data", "/app/data")
+
+
+def _adopted_container_base() -> Optional[str]:
+    """A mounted base dir that is already configured, or None.
+
+    Why this exists: the pointer lives at ``$ND3X_HOME`` (default ``~/.nd3x``),
+    which inside a container is the *writable layer* — recreating the container
+    on a new image (any `docker compose up -d` / image update) throws it away.
+    The volume with ``.nd3x/bootstrap.json``, the database and the secrets is
+    still mounted, but with the pointer gone the app decided it was unconfigured
+    and served the first-time wizard — losing a working install to a routine
+    update. Finding our own configured volume back is strictly better than
+    pretending it isn't there.
+    """
+    for candidate in _CONTAINER_BASE_CANDIDATES:
+        if (Path(candidate) / ".nd3x" / "bootstrap.json").is_file():
+            return candidate
+    return None
+
+
 def active_base_dir() -> Optional[str]:
-    """The base dir currently in effect: ND3X_BASE_DIR env, else the pointer."""
+    """The base dir currently in effect: ND3X_BASE_DIR env, else the pointer,
+    else a mounted container volume that is already configured."""
     env = os.getenv("ND3X_BASE_DIR")
     if env and env.strip():
         return str(Path(env).expanduser())
@@ -43,10 +67,11 @@ def active_base_dir() -> Optional[str]:
         try:
             data = json.loads(pointer.read_text(encoding="utf-8"))
         except Exception:
-            return None
+            data = None
         base = data.get("base_dir") if isinstance(data, dict) else None
-        return str(Path(base).expanduser()) if base else None
-    return None
+        if base:
+            return str(Path(base).expanduser())
+    return _adopted_container_base()
 
 
 def config_dir(base_dir: Optional[str] = None) -> Optional[Path]:
