@@ -18,7 +18,7 @@ def db(monkeypatch):
     eng = create_engine("sqlite://", poolclass=StaticPool,
                         connect_args={"check_same_thread": False})
     for m in ("assistant", "assistant_thread", "skill", "tool", "mcp_server", "workflow",
-              "provider", "board", "secret", "text_document", "token_usage",
+              "provider", "secret", "text_document", "token_usage",
               "meeting_profile", "system_cognition", "audit", "notification_recipient",
               "mail_settings", "fabric_data_agent", "repository", "slash_command",
               "prompt_variable", "application_settings", "tenancy", "authenticate",
@@ -125,7 +125,6 @@ def test_folder_project_migration_dry_run_and_apply(db, monkeypatch):
     """Legacy chat-folder projects (no workspace content) become categories in
     the org owner's personal project; real workspace projects stay. Dry-run by
     default; idempotent once applied."""
-    from datetime import datetime as _dt
     from component.config import settings
     from db.bootstrap import (
         ensure_default_organization,
@@ -137,7 +136,7 @@ def test_folder_project_migration_dry_run_and_apply(db, monkeypatch):
         AssistantThreadModel,
         ThreadCategoryModel,
     )
-    from models.board import BoardItem
+    from models.repository import Repository
 
     from models.authenticate import User
     owner = User(email="own@b.c", password_hash="x", roles=["Admin"])
@@ -156,8 +155,8 @@ def test_folder_project_migration_dry_run_and_apply(db, monkeypatch):
     db.add_all([folder, workspace]); db.commit()
     _thread(db, "ft1", project_id="folder")
     _thread(db, "ft2", project_id="folder")
-    now = _dt.utcnow()
-    db.add(BoardItem(title="content", project_id="ws", created_at=now, updated_at=now))
+    db.add(Repository(name="content", project_id="ws",
+                      remote_url="https://example.test/content.git"))
     db.commit()
 
     # Dry-run (default): nothing changes.

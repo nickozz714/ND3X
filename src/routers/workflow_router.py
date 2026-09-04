@@ -81,32 +81,6 @@ async def improve_workflow_with_ai(workflow_id: int, body: dict, db: Session = D
         raise HTTPException(status_code=400, detail=str(exc))
 
 
-@router.post("/board-runner")
-def create_board_runner_workflow(body: dict | None = None, db: Session = Depends(get_db), ctx=Depends(require_project)):
-    """Materialise the standardised Board Runner (parent + worker child) for the
-    active project. It works the agent board LLM-driven: each item is run in its
-    playground with its chosen worker (an LLM model or the Claude Code CLI), and
-    the agent sets the outcome status + spawns follow-ups itself.
-
-    Body (all optional): status (trigger column, default 'todo'), limit (top-N,
-    default 3), schedule_cron (run on a timer), ready_only, max_concurrency."""
-    from services.workflows.board_runner_template import create_board_runner
-    b = body or {}
-    try:
-        return create_board_runner(
-            db,
-            status=str(b.get("status") or "todo"),
-            limit=int(b.get("limit") or 3),
-            schedule_cron=(b.get("schedule_cron") or None),
-            ready_only=bool(b.get("ready_only", True)),
-            max_concurrency=int(b.get("max_concurrency") or 1),
-            org_id=ctx.org_id,
-            project_id=ctx.project_id,
-        )
-    except (ValueError, TypeError) as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-
-
 @router.post("", response_model=WorkflowRead)
 def create_workflow(data: WorkflowCreate, service: WorkflowService = Depends(get_workflow_service), ctx=Depends(require_project)):
     log.infox(

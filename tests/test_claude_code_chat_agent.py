@@ -15,7 +15,7 @@ for _m in (
     "assistant_output_chunk", "system_cognition", "log_entry", "application_settings",
     "skill", "skill_file", "assistant_skill", "skill_tool", "assistant_thread",
     "shell_script", "token_usage", "text_document", "provider", "fabric_data_agent",
-    "transfer", "meeting_profile", "slash_command", "secret", "board", "workflow",
+    "transfer", "meeting_profile", "slash_command", "secret", "workflow",
 ):
     __import__(f"models.{_m}")
 
@@ -116,7 +116,7 @@ def test_gateway_config_is_not_skill_scoped(monkeypatch, db):
     _add_skill(db, "serietracker", "Guidance.")
     seen: dict = {}
 
-    def fake_write(prefix="nd3x-mcp-", skill_names=None, playground_id=None):
+    def fake_write(prefix="nd3x-mcp-", skill_names=None):
         seen["called"] = True
         seen["skill_names"] = skill_names
         return None
@@ -139,7 +139,7 @@ def test_run_stream_events_separates_thinking_from_answer(monkeypatch, db):
 
     async def fake_events(self, user_input, **kwargs):
         yield {"kind": "thinking", "text": "Ik zoek het even op"}
-        yield {"kind": "tool", "name": "board__list", "input": {}}
+        yield {"kind": "tool", "name": "repo__list", "input": {}}
         yield {"kind": "answer", "text": "Je hebt 4 items."}
 
     import services.providers.claude_code_provider as ccp

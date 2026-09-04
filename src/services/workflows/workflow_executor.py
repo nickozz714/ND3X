@@ -1363,10 +1363,6 @@ class WorkflowExecutor:
                     context["operation_statuses"][op.id] = "failed"
                     context["operation_outputs"][op.id] = {"error": str(result)}
 
-                    # A failed Board Runner worker leaves its item claimed in 'doing';
-                    # force it to 'blocked' so it never strands (best-effort, no raise).
-                    self._reconcile_board_worker_failure(op, context, result)
-
                     follow_up = op.on_failure_follow_up
 
                     if not follow_up:
@@ -1610,12 +1606,6 @@ class WorkflowExecutor:
         if getattr(operation, "operation_type", None) != "assistant":
             return True
         cfg = getattr(operation, "config", None) or {}
-        # Board Runner: the worker (model or CLI) is resolved per item at runtime
-        # (item override → board.worker slot), not from config or the chat slot —
-        # so this static gate must not block it.
-        _exec = cfg.get("execution") if isinstance(cfg.get("execution"), dict) else {}
-        if str(_exec.get("engine") or "").strip().lower() == "board_worker":
-            return True
         pinned = (cfg.get("model") or "").strip()
         db = getattr(self.run_repository, "db", None)
         if db is None:
@@ -1746,9 +1736,6 @@ class WorkflowExecutor:
 
                 if operation.operation_type == "tool":
                     return await self._execute_tool_operation(operation, input_payload, context)
-
-                if operation.operation_type == "board_pull":
-                    return await self._execute_board_pull_operation(operation, input_payload, context)
 
                 log.errorx(
                     "Unsupported workflow operation_type",
@@ -2239,82 +2226,6 @@ class WorkflowExecutor:
         output = {"mode": "set_variable", "status": "success", "variables_set": resolved, "trace": []}
         self._append_trace_event(output["trace"], "workflow_variables_set", {"operation_id": operation.id, "variable_names": list(resolved.keys())})
         return output
-
-    async def _execute_board_pull_operation(self, operation: Any, input_payload: Dict[str, Any], context: Dict[str, Any]) -> Dict[str, Any]:
-        """Select the top-N items of a board column and emit them as a For-Each
-        iterable. This is the 'work the TODO / a subset' primitive: a downstream
-        For-Each fans out over the items (each item becomes a child input_payload),
-        and each child runs an assistant step (orchestrator OR claude_code engine)
-        that does the work and writes the result back via board__update.
-
-        config:
-          {"status": "todo",        # which column to pull from
-           "limit": 3,              # top-N by priority (the throttle)
-           "ready_only": true,      # skip items with unfinished dependencies
-           "iterable_name": "items",# For-Each iterable key
-           "claim": true}           # move pulled items to 'doing' so a later run
-                                    # doesn't pick them up again
-        """
-        from db.database import SessionLocal
-        from services.board_service import BoardService
-
-        config = operation.config or {}
-        status = str(config.get("status") or "todo").strip().lower()
-        limit = int(config.get("limit") if config.get("limit") is not None else 3)
-        ready_only = bool(config.get("ready_only", True))
-        iterable_name = str(config.get("iterable_name") or "items").strip() or "items"
-        claim = bool(config.get("claim", True))
-
-        with SessionLocal() as db:
-            svc = BoardService(db)
-            try:
-                items = svc.pull(status=status, limit=limit, ready_only=ready_only)
-            except ValueError as exc:
-                raise ValueError(f"board_pull: {exc}")
-            picked = [
-                {
-                    "board_item_id": it.id,
-                    "title": it.title,
-                    "description": it.description,
-                    "acceptance": it.acceptance,
-                    "priority": it.priority,
-                    "labels": list(it.labels or []),
-                    "depends_on": list(it.depends_on or []),
-                    # Board Runner: carry the item's playground + worker override so
-                    # the For-Each child step works IN that sandbox with the chosen
-                    # worker (resolved against the board.worker slot when absent).
-                    "playground_id": getattr(it, "playground_id", None),
-                    "worker": getattr(it, "worker", None),
-                }
-                for it in items
-            ]
-            if claim:
-                for it in items:
-                    svc.move_item(it.id, "doing", actor="agent")
-
-        trace: list = []
-        self._append_trace_event(trace, "workflow_board_pull", {
-            "operation_id": operation.id, "status": status, "limit": limit,
-            "ready_only": ready_only, "claimed": claim, "picked": len(picked),
-            "item_ids": [p["board_item_id"] for p in picked],
-        })
-        return {
-            "mode": "board_pull",
-            "status": "success",
-            "answer": f"Pulled {len(picked)} item(s) from the '{status}' column.",
-            "picked_count": len(picked),
-            # For-Each reads downstream_handoff.iterables.<name>.
-            "downstream_handoff": {
-                "summary": f"{len(picked)} board item(s) pulled from '{status}'.",
-                "full_answer": None,
-                "artifacts": [],
-                "facts": {"picked_item_ids": [p["board_item_id"] for p in picked]},
-                "iterables": {iterable_name: picked},
-                "open_questions": [],
-                "status": "success",
-            },
-            "trace": trace,
-        }
 
     async def _execute_new_thread_operation(self, operation: Any, input_payload: Dict[str, Any], context: Dict[str, Any]) -> Dict[str, Any]:
         """Create a NEW conversation thread (a GUID) and store it as a workflow
@@ -3329,116 +3240,6 @@ class WorkflowExecutor:
             messages.append({"role": "assistant", "content": f"{header}\n{self._summarize_operation_output(outputs[op_id])}"})
         return messages
 
-    @staticmethod
-    def _board_worker_shell_policy(playground_id: str | None) -> Dict[str, Any] | None:
-        """Execution policy that lets an ORCHESTRATOR-engine board worker run the
-        guarded shell tool — but ONLY inside a lab. Board work is autonomous, so
-        the guarded shell (system__shell_exec) must auto-confirm to be usable; the
-        lab container + data-egress-guard are the real safety boundary, so we scope
-        this to a bound playground. Without a lab we return None → the shell stays
-        denied (fail-closed), so a board worker can never auto-run host shell. A CLI
-        (claude_code) worker never needs this — it runs its own tool loop and does
-        not pass through the workflow guarded-tool policy."""
-        if not playground_id:
-            return None
-        return {
-            "guarded_tools": {
-                "system__shell_exec": {
-                    "auto_confirm": True,
-                    "on_denied": "fail",
-                    # Any command: the ephemeral lab + guard are the boundary.
-                    "allow": [{"operator": "regex", "value": ".*"}],
-                }
-            }
-        }
-
-    def _reconcile_board_worker_failure(self, operation: Any, context: Dict[str, Any], error: Any) -> None:
-        """A Board Runner worker op that fails leaves its item STRANDED: board_pull
-        claimed it to 'doing', but the worker never closed it — the done/blocked
-        status contract is only prompt-enforced, so a crash/max-turns/policy denial
-        leaves the item stuck in 'doing' forever. Force it to 'blocked' with the
-        error so it can never stall. Best-effort: must never raise and mask the real
-        failure. No-op for non-board ops and for items the worker already closed."""
-        try:
-            cfg = getattr(operation, "config", None) or {}
-            exec_cfg = cfg.get("execution") if isinstance(cfg.get("execution"), dict) else {}
-            if str(exec_cfg.get("engine") or "").strip().lower() != "board_worker":
-                return
-            item = self._board_item_from_payload(context.get("input") or {})
-            item_id = item.get("board_item_id")
-            if not item_id:
-                return
-            from db.database import SessionLocal
-            from services.board_service import BoardService
-            with SessionLocal() as db:
-                svc = BoardService(db)
-                cur = svc.get_item(int(item_id))
-                if cur is None or getattr(cur, "status", None) != "doing":
-                    return  # worker already closed it (done/blocked) — leave as is
-                reason = (str(error) or "").strip().replace("\n", " ")[:400] or "worker failed"
-                svc.move_item(int(item_id), "blocked", actor="agent",
-                              result=f"[Board Runner] worker faalde; automatisch geblokkeerd: {reason}")
-                log.warningx("Board item na worker-failure geforceerd naar 'blocked'",
-                             board_item_id=item_id, operation_id=getattr(operation, "id", None))
-        except Exception:
-            log.warningx("Board item reconcile-on-failure faalde (genegeerd)",
-                         operation_id=getattr(operation, "id", None))
-
-    @staticmethod
-    def _board_item_from_payload(input_payload: Dict[str, Any]) -> Dict[str, Any]:
-        """The board item a Board Runner step works on. board_pull emits each item
-        as the For-Each child's workflow input, so it arrives under
-        ``workflow_input`` (with a ``for_each_item`` copy); fall back to the raw
-        payload for a directly-fed step."""
-        if not isinstance(input_payload, dict):
-            return {}
-        wi = input_payload.get("workflow_input")
-        if isinstance(wi, dict):
-            fe = wi.get("for_each_item")
-            if isinstance(fe, dict) and fe.get("board_item_id") is not None:
-                return fe
-            if wi.get("board_item_id") is not None:
-                return wi
-        return input_payload
-
-    @staticmethod
-    def _board_worker_question(input_payload: Dict[str, Any], base_question: str) -> str:
-        """Build the Board Runner worker prompt: the item's context + the hard
-        LLM-driven status contract. The worker does the work in the playground and
-        MUST close the loop on the board itself — set the outcome status and spawn
-        any follow-up work — so nothing is left stranded in 'doing'."""
-        item = WorkflowExecutor._board_item_from_payload(input_payload)
-        item_id = item.get("board_item_id")
-        title = (item.get("title") or "").strip()
-        desc = (item.get("description") or "").strip()
-        acc = (item.get("acceptance") or "").strip()
-        lines = [
-            "You are the Board Runner worker. Work the board item below to completion.",
-            "All work runs INSIDE the item's playground — use your ND3X tools "
-            "(system__shell_exec runs in that sandbox and is guarded).",
-            "",
-            f"Board item #{item_id}: {title}" if item_id is not None else f"Board item: {title}",
-        ]
-        if desc:
-            lines.append(f"Description:\n{desc}")
-        if acc:
-            lines.append(f"Acceptance (done when):\n{acc}")
-        if base_question and base_question.strip() and base_question.strip() != "Execute this workflow operation.":
-            lines.append(f"Extra instructions for this run:\n{base_question.strip()}")
-        lines += [
-            "",
-            "When you finish, you MUST close the loop on the board yourself:",
-            f"- If the acceptance is met: call board__update(id={item_id}, status='done', "
-            "result=<short outcome summary>).",
-            f"- If you cannot proceed: call board__update(id={item_id}, status='blocked', "
-            "result=<what is blocking / the open question>).",
-            "- If more work is needed, create follow-up items with board__create "
-            "(status='todo', a clear title/description/acceptance), then set THIS "
-            "item's status accordingly (done if your part is complete, else blocked).",
-            f"Never leave item #{item_id} in 'doing'.",
-        ]
-        return "\n".join(lines)
-
     async def _execute_assistant_operation(
             self,
             operation: Any,
@@ -3569,98 +3370,40 @@ class WorkflowExecutor:
         _exec_cfg = config.get("execution") if isinstance(config.get("execution"), dict) else {}
         _engine = str(_exec_cfg.get("engine") or "orchestrator").strip().lower()
 
-        # Board Runner engine: the worker (LLM model OR the Claude Code CLI) and
-        # the playground are NOT fixed on the operation — they come per item from
-        # the board (the item's worker override, else the board.worker slot). We
-        # resolve them here, then dispatch to the real engine and run the step IN
-        # the item's playground so its work + reads pass the data-egress-guard.
-        _board_playground = None
-        if _engine == "board_worker":
-            from services.providers.capability_router import (
-                resolve_worker, CapabilityNotConfigured)
-            from db.database import SessionLocal
-            _bi = self._board_item_from_payload(input_payload)
-            _item_worker = _bi.get("worker")
-            _board_playground = _bi.get("playground_id")
-            with SessionLocal() as _wdb:
-                try:
-                    _resolved = resolve_worker(_wdb, _item_worker)
-                except CapabilityNotConfigured as exc:
-                    raise RuntimeError(
-                        "Board Runner: this item has no worker. Set a per-item worker "
-                        "on the board item, or assign the board.worker slot under AI "
-                        "Models → Routing.") from exc
-            _engine = _resolved["engine"]
-            _exec_cfg = {**_exec_cfg, "engine": _engine, "model": _resolved.get("model")}
-            if _engine == "orchestrator" and _resolved.get("model"):
-                config = {**config, "model": _resolved["model"]}
-            # An orchestrator-engine worker reaches shell via the workflow guarded-
-            # tool policy; the board_worker op carries none, so shell would be
-            # denied ("missing guarded tool workflow policy") and the item stalls in
-            # 'doing'. Inject an auto-confirm shell policy — but only when the item
-            # runs in a lab (fail-closed on the host otherwise).
-            if _engine == "orchestrator":
-                _shell_policy = self._board_worker_shell_policy(_board_playground)
-                if _shell_policy is not None and not isinstance(config.get("execution_policy"), dict):
-                    config = {**config, "execution_policy": _shell_policy}
-                    # run_payload["_workflow_execution_policy"] was derived from
-                    # config ABOVE (before this branch), so it must be refreshed
-                    # here or the freshly-injected policy never reaches the runner.
-                    run_payload["_workflow_execution_policy"] = _shell_policy
-            # Prepend the item context + the LLM-driven status contract so the
-            # worker knows exactly what to do and MUST close the loop on the board.
-            question = self._board_worker_question(input_payload, question)
-            log.infox(
-                "Board Runner worker resolved",
-                workflow_run_id=context.get("workflow_run_id"),
-                operation_id=getattr(operation, "id", None),
-                engine=_engine, model=_resolved.get("model"),
-                source=_resolved.get("source"), playground_id=_board_playground,
-            )
-
         _is_agent_engine = _engine in ("agent", "claude_code")
 
-        # Work the item IN its playground (Board Runner): the contextvar routes the
-        # builtin shell + tool executes into that container and through the guard.
-        from services.playground.execution_context import (
-            set_active_playground, reset_active_playground)
-        _pg_token = set_active_playground(_board_playground) if _board_playground else None
-        try:
-            if _is_agent_engine and self.claude_code_runner is not None:
-                log.infox(
-                    "Assistant workflow operation draait op de claude_code engine",
-                    workflow_run_id=context.get("workflow_run_id"),
-                    operation_id=getattr(operation, "id", None),
-                )
-                result = await self.claude_code_runner.run(
-                    question=question,
-                    operation_config=config,
-                    run_transcript=self._workflow_run_transcript(context),
-                    # The engine's own model field wins over any leftover orchestrator
-                    # pin (config.model) — that pin may be a GPT/local model the CLI
-                    # can't run. None → the claude_code provider default.
-                    model=(_exec_cfg.get("model") or None),
-                    workflow_run_id=context["workflow_run_id"],
-                    operation_id=operation.id,
-                )
-            elif _is_agent_engine:
-                raise RuntimeError(
-                    "Operation is set to the 'agent' (claude_code) engine, but no "
-                    "CLI-agent provider is available. Add and enable one under AI "
-                    "Models, or switch this step back to the orchestrator engine.")
-            else:
-                result = await self.assistant_runner.run(
-                    assistant_id=operation.operation_ref_id,
-                    question=question,
-                    payload=run_payload,
-                    workflow_run_id=context["workflow_run_id"],
-                    operation_id=operation.id,
-                    model=config.get("model"),
-                    session_id=shared_session_id,
-                )
-        finally:
-            if _pg_token is not None:
-                reset_active_playground(_pg_token)
+        if _is_agent_engine and self.claude_code_runner is not None:
+            log.infox(
+                "Assistant workflow operation draait op de claude_code engine",
+                workflow_run_id=context.get("workflow_run_id"),
+                operation_id=getattr(operation, "id", None),
+            )
+            result = await self.claude_code_runner.run(
+                question=question,
+                operation_config=config,
+                run_transcript=self._workflow_run_transcript(context),
+                # The engine's own model field wins over any leftover orchestrator
+                # pin (config.model) — that pin may be a GPT/local model the CLI
+                # can't run. None → the claude_code provider default.
+                model=(_exec_cfg.get("model") or None),
+                workflow_run_id=context["workflow_run_id"],
+                operation_id=operation.id,
+            )
+        elif _is_agent_engine:
+            raise RuntimeError(
+                "Operation is set to the 'agent' (claude_code) engine, but no "
+                "CLI-agent provider is available. Add and enable one under AI "
+                "Models, or switch this step back to the orchestrator engine.")
+        else:
+            result = await self.assistant_runner.run(
+                assistant_id=operation.operation_ref_id,
+                question=question,
+                payload=run_payload,
+                workflow_run_id=context["workflow_run_id"],
+                operation_id=operation.id,
+                model=config.get("model"),
+                session_id=shared_session_id,
+            )
 
         log.infox(
             "Assistant workflow operation runner resultaat ontvangen",

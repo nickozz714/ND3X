@@ -6,18 +6,10 @@
 #
 # TAG selects the image version (defaults to latest). Set ND3X_HOST_MOUNT to expose
 # a host folder to the agent (defaults to your Documents).
-networks:
-  # Zie docker-compose.yml: gedeelde bridge voor api + playground-siblings.
-  nd3x-labs:
-    name: nd3x-labs
-    driver: bridge
-
 services:
   web:
     image: ghcr.io/nickozz714/nd3x-frontend:${TAG:-latest}
     container_name: nd3x-web
-    networks:
-      - nd3x-labs
     ports:
       - "8080:80"
     restart: unless-stopped
@@ -27,8 +19,6 @@ services:
   api:
     image: ghcr.io/nickozz714/nd3x-backend:${TAG:-latest}
     container_name: nd3x-api
-    networks:
-      - nd3x-labs
     ports:
       - "8088:8088"
     restart: unless-stopped
@@ -38,19 +28,13 @@ services:
       ND3X_HOME: /data/.nd3x
       ND3X_BASE_DIR: /data
       OLLAMA_HOST: ollama:11434
-      DOCKER_HOST: ${ND3X_DOCKER_HOST:-unix:///var/run/docker.sock}
-      PLAYGROUND_DOCKER_NETWORK: nd3x-labs
     volumes:
       - nd3x_data:/data
       - ${ND3X_HOST_MOUNT:-${HOME}/Documents}:/data/host
-      # Sibling-runtime: playgrounds starten als broertjes op de host-daemon.
-      - /var/run/docker.sock:/var/run/docker.sock
 
   ollama:
     image: ollama/ollama:latest
     container_name: nd3x-ollama
-    networks:
-      - nd3x-labs
     restart: unless-stopped
     ports:
       - "11434:11434"

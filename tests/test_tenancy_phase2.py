@@ -24,7 +24,7 @@ def db():
                         connect_args={"check_same_thread": False})
     # Import every model so create_all sees the full schema.
     for m in ("assistant", "assistant_thread", "skill", "tool", "mcp_server", "workflow",
-              "provider", "board", "secret", "text_document", "token_usage",
+              "provider", "secret", "text_document", "token_usage",
               "meeting_profile", "system_cognition", "audit", "notification_recipient",
               "mail_settings", "fabric_data_agent", "repository", "slash_command",
               "prompt_variable", "application_settings", "tenancy", "authenticate",
@@ -236,30 +236,21 @@ def test_system_skills_always_granted(db):
 
 
 def test_phase6_project_workspace_semantics(db):
-    """Content is exclusive to the project; capabilities show catalog + project-own."""
-    from datetime import datetime as _dt
+    """Capabilities show catalog + project-own; a project-owned one stays hidden
+    from the org catalog listing."""
     from models.assistant_thread import AssistantProjectModel
-    from models.board import BoardItem
     from models.skill import Skill
     from repository.skill_repository import SkillRepository
-    from services.board_service import BoardService
 
     a = Organization(name="A", slug="a")
     db.add(a); db.commit()
     db.add(AssistantProjectModel(id="pw", name="PW", org_id=a.id,
                                  created_at="2026-01-01", updated_at="2026-01-01"))
-    now = _dt.utcnow()
     db.add_all([
-        BoardItem(title="in-project", project_id="pw", created_at=now, updated_at=now),
-        BoardItem(title="org-shared", created_at=now, updated_at=now),
         Skill(name="catalog_skill", org_id=a.id),                      # org catalog
         Skill(name="project_skill", org_id=a.id, project_id="pw"),     # project-owned
     ])
     db.commit()
-
-    svc = BoardService(db)
-    assert {i.title for i in svc.list_items(project_id="pw")} == {"in-project"}
-    assert {i.title for i in svc.list_items(project_id=None)} == {"org-shared"}
 
     repo = SkillRepository(db)
     with_proj = {s.name for s in repo.get_all(org_id=a.id, project_id="pw")}
@@ -272,16 +263,14 @@ def test_personal_projects_bootstrap_and_adoption(db):
     """Every member gets a 'Persoonlijk' project; the owner's personal project
     adopts pre-existing project-less content. Idempotent."""
     import asyncio as _aio
-    from datetime import datetime as _dt
     from db.bootstrap import ensure_default_organization, ensure_personal_projects
     from models.assistant_thread import AssistantProjectModel
-    from models.board import BoardItem
+    from models.repository import Repository
     from models.tenancy import ProjectMember
 
     owner = _user(db, "own@b.c", ["Admin"])
     member = _user(db, "mem@b.c", ["User"])
-    now = _dt.utcnow()
-    db.add(BoardItem(title="legacy", created_at=now, updated_at=now)); db.commit()
+    db.add(Repository(name="legacy", remote_url="https://example.test/legacy.git")); db.commit()
 
     _aio.run(ensure_default_organization(db))
     _aio.run(ensure_personal_projects(db))
@@ -293,7 +282,7 @@ def test_personal_projects_bootstrap_and_adoption(db):
     leads = {m.user_id for m in db.query(ProjectMember).all()}
     assert {owner.id, member.id} <= leads
     # Legacy content adopted into the OWNER's personal project.
-    item = db.query(BoardItem).filter(BoardItem.title == "legacy").one()
+    item = db.query(Repository).filter(Repository.name == "legacy").one()
     owner_personal = (
         db.query(AssistantProjectModel)
         .join(ProjectMember, ProjectMember.project_id == AssistantProjectModel.id)

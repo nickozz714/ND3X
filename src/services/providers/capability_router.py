@@ -51,12 +51,6 @@ ALL_SLOTS = (
     "wizard.skill",
     "wizard.workflow",
     "wizard.meeting_profile",
-    # Board Runner default worker: the model (or CLI) that works a board item when
-    # the item itself has no per-item worker override. Resolves like any slot —
-    # provider_type "claude_code" → the CLI engine, else the orchestrator engine
-    # with that model. Unassigned + no item override → the Board Runner refuses
-    # the item (assignment IS the configuration; no silent fallback).
-    "board.worker",
     "embeddings",
     "transcription",
     "tts",
@@ -119,37 +113,6 @@ def resolved_models(db: Session) -> dict[str, Optional[str]]:
     except Exception:  # noqa: BLE001 — never break startup on a registry hiccup
         logger.exception("Failed to resolve models per slot")
     return out
-
-
-def resolve_worker(db: Session, override: Optional[str] = None) -> dict:
-    """Resolve a Board Runner worker to an execution engine + model.
-
-    ``override`` is the per-item worker (an LLM model id, or ``claude_code`` /
-    ``claude_code:<model>``); when empty it falls back to the ``board.worker``
-    routing slot. Returns ``{"engine": "orchestrator"|"claude_code",
-    "model": str|None, "source": "item"|"slot"}``. Raises
-    ``CapabilityNotConfigured`` when neither an override nor the slot yields a
-    worker — the assignment is the configuration, there is no silent default.
-
-    Rule (mirrors the slot model): provider_type ``claude_code`` → the CLI
-    engine; any other model id → the orchestrator engine pinned to that model.
-    """
-    ov = (override or "").strip()
-    if ov:
-        low = ov.lower()
-        if low == "claude_code" or low.startswith("claude_code:"):
-            model = ov.split(":", 1)[1].strip() if ":" in ov else None
-            return {"engine": "claude_code", "model": model or None, "source": "item"}
-        # A plain model id → orchestrator engine pinned to it.
-        return {"engine": "orchestrator", "model": ov, "source": "item"}
-
-    resolved = resolved_models(db).get("board.worker")
-    if not resolved:
-        raise CapabilityNotConfigured("board.worker")
-    provider, _, model_id = resolved.partition(":")
-    if provider == "claude_code":
-        return {"engine": "claude_code", "model": model_id or None, "source": "slot"}
-    return {"engine": "orchestrator", "model": model_id or None, "source": "slot"}
 
 
 def log_resolved_models(db: Session) -> dict[str, Optional[str]]:

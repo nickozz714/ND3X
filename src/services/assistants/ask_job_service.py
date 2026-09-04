@@ -719,37 +719,6 @@ class AskJobService:
         except Exception:  # noqa: BLE001
             pass
 
-        # Playground-binding (fase 2): is deze thread aan een playground
-        # gekoppeld, dan zet de contextvar de uitvoeringscontext voor de hele
-        # run — de builtin shell/file-tools routeren dan naar de container.
-        # asyncio.create_task kopieert de context, dus parallelle runs kruisen niet.
-        try:
-            from db.database import SessionLocal as _SL
-            from models.assistant_thread import AssistantThreadModel as _Thread
-            _db = _SL()
-            try:
-                _row = _db.get(_Thread, thread_id)
-                _pg_id = getattr(_row, "playground_id", None) if _row else None
-                if not _pg_id and payload.get("playground_id"):
-                    # GUI-picker op een nog niet opgeslagen thread: de binding
-                    # reist mee in de payload; valideer en persisteer 'm zodra
-                    # de thread bestaat zodat volgende beurten 'm zelf dragen.
-                    from models.playground import Playground as _PG
-                    _cand = _db.get(_PG, str(payload["playground_id"]))
-                    if _cand is not None:
-                        _pg_id = _cand.id
-                        if _row is not None:
-                            _row.playground_id = _cand.id
-                            _db.commit()
-            finally:
-                _db.close()
-            if _pg_id:
-                from services.playground.execution_context import set_active_playground
-                set_active_playground(str(_pg_id))
-                payload["_playground_id"] = str(_pg_id)
-        except Exception:  # noqa: BLE001 — binding-resolve mag een turn nooit breken
-            pass
-
         # Cross-worker cancel: with RUNTIME_WORKERS > 1 the cancel request may hit a
         # different process than the one running this task, so the in-process
         # task.cancel() can't reach it. A watcher polls the shared status.json and

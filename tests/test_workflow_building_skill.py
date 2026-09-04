@@ -14,7 +14,7 @@ for _m in (
     "assistant_output_chunk", "system_cognition", "log_entry", "application_settings",
     "skill", "skill_file", "assistant_skill", "skill_tool", "assistant_thread",
     "shell_script", "token_usage", "text_document", "provider", "fabric_data_agent",
-    "transfer", "meeting_profile", "slash_command", "secret", "board", "workflow",
+    "transfer", "meeting_profile", "slash_command", "secret", "workflow",
 ):
     __import__(f"models.{_m}")
 
@@ -129,7 +129,7 @@ def test_ensure_workflow_building_skill_seeds_and_links(db):
     srv = _builtin_server(db)
     for n in ("workflow__list", "workflow__run", "workflow__create", "workflow__describe"):
         _tool(db, srv, n)
-    _tool(db, srv, "board_pull")  # unrelated: must NOT be linked
+    _tool(db, srv, "repo_list")  # unrelated: must NOT be linked
 
     asyncio.run(ensure_workflow_building_skill(db))
 
@@ -159,12 +159,12 @@ def test_seeded_skill_tools_are_gateway_scoped(db):
     srv = _builtin_server(db)
     for n in ("workflow__list", "workflow__run", "workflow__create", "workflow__describe"):
         _tool(db, srv, n)
-    _tool(db, srv, "board_pull")
+    _tool(db, srv, "repo_list")
     asyncio.run(ensure_workflow_building_skill(db))
 
     without = {t.name for t in mcp_gateway._list_gateway_tools(db, set())}
-    assert "board_pull" in without and "workflow__create" not in without
+    assert "repo_list" in without and "workflow__create" not in without
 
     with_skill = {t.name for t in mcp_gateway._list_gateway_tools(db, {"workflow_building"})}
     assert {"workflow__create", "workflow__describe", "workflow__list", "workflow__run",
-            "board_pull"} <= with_skill
+            "repo_list"} <= with_skill

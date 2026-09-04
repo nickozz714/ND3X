@@ -20,7 +20,7 @@ log = get_logger(__name__)
 _ORG_SCOPED_TABLES = (
     "assistant", "assistant_projects", "assistant_threads", "skills", "tool",
     "mcp_server", "workflow", "workflow_run", "providers", "capability_assignments",
-    "board_item", "secrets", "text_docs", "token_usage", "usage_budget",
+    "secrets", "text_docs", "token_usage", "usage_budget",
     "meeting_profiles", "system_memories", "system_beliefs", "system_curiosity_jobs",
     "audit_trace_events", "notification_recipients", "mail_settings",
     "fabric_data_agents", "repository", "slash_commands", "prompt_variable",
@@ -86,8 +86,8 @@ async def ensure_default_organization(db: Session) -> None:
 async def ensure_personal_projects(db: Session) -> None:
     """Phase 6: every user gets a default "Persoonlijk" project in their org —
     there is no project-less state anymore. The org owner's personal project
-    additionally adopts all pre-existing project-less content (board items,
-    workflows, repositories, transfer records, threads) so nothing disappears
+    additionally adopts all pre-existing project-less content (workflows,
+    repositories, transfer records, threads) so nothing disappears
     when the workspace model turns on. Idempotent."""
     import uuid as _uuid
     from datetime import datetime, timezone
@@ -119,7 +119,7 @@ async def ensure_personal_projects(db: Session) -> None:
                 db.commit()
             # Merge duplicates into the keeper: re-point content, drop the dupe.
             for dup in marked[1:]:
-                for table in ("assistant_threads", "board_item", "workflow",
+                for table in ("assistant_threads", "workflow",
                               "repository", "transfer_records"):
                     try:
                         db.execute(text(f"UPDATE {table} SET project_id = :k WHERE project_id = :d"),
@@ -153,7 +153,7 @@ async def ensure_personal_projects(db: Session) -> None:
         if not pid:
             continue
         adopted = 0
-        for table in ("board_item", "workflow", "repository", "transfer_records",
+        for table in ("workflow", "repository", "transfer_records",
                       "assistant_threads"):
             try:
                 res = db.execute(text(
@@ -172,7 +172,7 @@ async def ensure_personal_projects(db: Session) -> None:
 # Phase 7: a project counts as a real WORKSPACE when it has any of this content
 # or configuration of its own; otherwise it was only ever a chat folder.
 _WORKSPACE_CONTENT_TABLES = (
-    "board_item", "workflow", "repository", "transfer_records",   # content
+    "workflow", "repository", "transfer_records",                 # content
     "skills", "tool", "mcp_server",                               # project-owned capabilities
     "project_skills", "project_tools", "project_members",         # grants / membership
 )

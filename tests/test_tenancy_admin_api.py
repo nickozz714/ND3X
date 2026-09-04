@@ -26,7 +26,7 @@ def env():
     eng = create_engine("sqlite://", poolclass=StaticPool,
                         connect_args={"check_same_thread": False})
     for m in ("assistant", "assistant_thread", "skill", "tool", "mcp_server", "workflow",
-              "provider", "board", "secret", "text_document", "token_usage",
+              "provider", "secret", "text_document", "token_usage",
               "meeting_profile", "system_cognition", "audit", "notification_recipient",
               "mail_settings", "fabric_data_agent", "repository", "slash_command",
               "prompt_variable", "application_settings", "tenancy", "authenticate",
