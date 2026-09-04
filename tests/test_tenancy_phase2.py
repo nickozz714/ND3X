@@ -25,7 +25,7 @@ def db():
     # Import every model so create_all sees the full schema.
     for m in ("assistant", "assistant_thread", "skill", "tool", "mcp_server", "workflow",
               "provider", "secret", "text_document", "token_usage",
-              "meeting_profile", "system_cognition", "audit", "notification_recipient",
+              "meeting_profile", "audit", "notification_recipient",
               "mail_settings", "fabric_data_agent", "repository", "slash_command",
               "prompt_variable", "application_settings", "tenancy", "authenticate",
               "assistant_tool", "skill_tool", "assistant_skill", "skill_file",

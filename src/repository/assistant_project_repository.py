@@ -10,7 +10,7 @@ from sqlalchemy import func, or_, select
 
 from db.database import SessionLocal
 from models.assistant_thread import AssistantProjectModel
-from services.system_cognition.models import utc_now_iso
+from utils.timestamps import utc_now_iso
 
 
 class AssistantProjectRepository:
@@ -210,15 +210,11 @@ class AssistantProjectRepository:
         return await asyncio.to_thread(_run)
 
     async def delete_project(
-        self, *, project_id: str, delete_threads: bool = True, delete_memories: bool = False
+        self, *, project_id: str, delete_threads: bool = True
     ) -> Optional[Dict[str, int]]:
-        """Delete a project. By default also deletes its threads (+ messages);
-        with delete_memories also removes thread- and project-scoped cognition.
+        """Delete a project. By default also deletes its threads (+ messages).
         Returns counts, or None if the project does not exist."""
         from models.assistant_thread import AssistantThreadModel, AssistantThreadMessageModel
-        from repository.assistant_thread_repository import (
-            _delete_thread_cognition, _delete_project_cognition,
-        )
 
         def _run():
             db = SessionLocal()
@@ -226,7 +222,7 @@ class AssistantProjectRepository:
                 row = db.get(AssistantProjectModel, project_id)
                 if not row:
                     return None
-                counts = {"threads": 0, "messages": 0, "memories": 0, "beliefs": 0, "curiosity_jobs": 0}
+                counts = {"threads": 0, "messages": 0}
                 thread_ids = [
                     t.id for t in db.query(AssistantThreadModel)
                     .filter(AssistantThreadModel.project_id == project_id).all()
@@ -238,16 +234,10 @@ class AssistantProjectRepository:
                             .filter(AssistantThreadMessageModel.thread_id == tid)
                             .delete(synchronize_session=False)
                         )
-                        if delete_memories:
-                            for k, v in _delete_thread_cognition(db, tid).items():
-                                counts[k] += v
                         db.query(AssistantThreadModel).filter(
                             AssistantThreadModel.id == tid
                         ).delete(synchronize_session=False)
                         counts["threads"] += 1
-                if delete_memories:
-                    for k, v in _delete_project_cognition(db, project_id).items():
-                        counts[k] += v
                 db.delete(row)
                 db.commit()
                 return counts

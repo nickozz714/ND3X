@@ -59,11 +59,13 @@ runs, outcomes. Use it to see *exactly* what happened on a turn or a workflow ru
 A Splunk/Datadog-style, read-only **log explorer** for backend events — search and filter
 platform logs without leaving the app.
 
-### System Cognition
-An observability console for the agent's **long-term cognitive state**: the **memories**
-and **beliefs** it has recorded, and **curiosity** jobs. Pairs with the *Memory & learning*
-and *Memory lookup* routing slots — turn those on to populate it. See
-[ai-models.md](ai-models.md).
+### Hooks
+Where you wire an **external system into a chat turn**. A `UserPromptSubmit` hook
+runs before the turn and whatever it returns is prepended to the context; a
+`TurnEnd` hook gets the finished question + answer. This is how ND3X gets
+long-term memory — bring your own store (HiveMind/Nectar, a vector store, a
+wiki). Each hook can be a shell command or an HTTP endpoint, shows its last run,
+and has a **Test** button. See [hooks](../HOOKS.md).
 
 ### Productivity
 A dashboard of activity/productivity metrics surfaced from platform data.

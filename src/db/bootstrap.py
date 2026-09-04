@@ -21,7 +21,7 @@ _ORG_SCOPED_TABLES = (
     "assistant", "assistant_projects", "assistant_threads", "skills", "tool",
     "mcp_server", "workflow", "workflow_run", "providers", "capability_assignments",
     "secrets", "text_docs", "token_usage", "usage_budget",
-    "meeting_profiles", "system_memories", "system_beliefs", "system_curiosity_jobs",
+    "meeting_profiles",
     "audit_trace_events", "notification_recipients", "mail_settings",
     "fabric_data_agents", "repository", "slash_commands", "prompt_variable",
     "application_settings",
@@ -183,7 +183,7 @@ async def migrate_folder_projects_to_categories(db: Session) -> None:
     AND as the chat sidebar's thread grouping. Convert legacy "chat folder"
     projects (non-personal, NO workspace content/config of their own) into
     thread CATEGORIES inside the org owner's personal project; their threads
-    (and thread-scoped cognition) follow. Deterministic (ordered by created_at)
+    follow. Deterministic (ordered by created_at)
     and idempotent (a converted project is removed).
 
     Rollout safety: dry-run by default — candidates are only LOGGED until
@@ -279,14 +279,6 @@ async def migrate_folder_projects_to_categories(db: Session) -> None:
             "UPDATE assistant_threads SET project_id = :tp, category_id = :cat "
             "WHERE project_id = :old"
         ), {"tp": target.id, "cat": cat.id, "old": p.id})
-        # Cognition follows the threads: re-point project-scoped rows so they
-        # stay visible in the workspace the chats moved to.
-        for table in ("system_memories", "system_beliefs", "system_curiosity_jobs"):
-            try:
-                db.execute(text(f"UPDATE {table} SET project_id = :tp WHERE project_id = :old"),
-                           {"tp": target.id, "old": p.id})
-            except Exception:  # noqa: BLE001 — optional table must not sink the migration
-                db.rollback()
         db.delete(p)
         db.commit()
         converted += 1
@@ -296,67 +288,6 @@ async def migrate_folder_projects_to_categories(db: Session) -> None:
 
     if converted:
         log.infox("Folder-project migratie voltooid", converted=converted)
-
-
-async def backfill_cognition_project_ids(db: Session) -> None:
-    """Phase 7 follow-up: thread-scoped cognition rows historically carried NO
-    project_id (only the thread), so the project-scoped cognition view showed
-    nothing. Fill the ORIGIN project from the owning thread — cognition thread
-    ids are "cognition_<thread_id>", so the join strips that prefix. Idempotent
-    (only NULLs are filled); global-scope rows stay project-less by design;
-    rows whose thread no longer exists remain NULL (shown as unattributed)."""
-    filled = 0
-    for table in ("system_memories", "system_beliefs", "system_curiosity_jobs"):
-        try:
-            res = db.execute(text(
-                f"UPDATE {table} SET project_id = ("
-                "  SELECT t.project_id FROM assistant_threads t"
-                f"  WHERE t.id = REPLACE({table}.thread_id, 'cognition_', '')"
-                ") WHERE project_id IS NULL AND thread_id IS NOT NULL"
-                "  AND (scope IS NULL OR scope != 'global')"
-                "  AND EXISTS (SELECT 1 FROM assistant_threads t2"
-                f"    WHERE t2.id = REPLACE({table}.thread_id, 'cognition_', '')"
-                "      AND t2.project_id IS NOT NULL)"
-            ))
-            filled += res.rowcount or 0
-            db.commit()
-        except Exception as exc:  # noqa: BLE001 — best-effort, never block boot
-            db.rollback()
-            log.warningx("Cognition project-backfill overgeslagen", table=table, error=str(exc))
-
-    # Step 2 — remaining non-global rows whose thread is gone (deleted threads,
-    # pre-project history) are ADOPTED into the org owner's personal project,
-    # mirroring the phase-6 adoption of project-less content. After this the
-    # only project-less cognition is global scope — so switching projects
-    # actually changes what the cognition view shows.
-    from models.assistant_thread import AssistantProjectModel
-    from models.tenancy import OrgMembership, ProjectMember
-    adopted = 0
-    for m in db.query(OrgMembership).filter(OrgMembership.role == "owner").all():
-        personal = (
-            db.query(AssistantProjectModel)
-            .join(ProjectMember, ProjectMember.project_id == AssistantProjectModel.id)
-            .filter(AssistantProjectModel.org_id == m.org_id,
-                    AssistantProjectModel.domain == "personal",
-                    ProjectMember.user_id == m.user_id)
-            .first()
-        )
-        if personal is None:
-            continue
-        for table in ("system_memories", "system_beliefs", "system_curiosity_jobs"):
-            try:
-                res = db.execute(text(
-                    f"UPDATE {table} SET project_id = :pid"
-                    " WHERE project_id IS NULL AND (scope IS NULL OR scope != 'global')"
-                    "   AND (org_id = :oid OR org_id IS NULL)"
-                ), {"pid": personal.id, "oid": m.org_id})
-                adopted += res.rowcount or 0
-                db.commit()
-            except Exception as exc:  # noqa: BLE001
-                db.rollback()
-                log.warningx("Cognition-adoptie overgeslagen", table=table, error=str(exc))
-    if filled or adopted:
-        log.infox("Cognition project-backfill voltooid", rows=filled, adopted=adopted)
 
 
 async def ensure_user_roles_column(db: Session) -> None:
@@ -571,14 +502,14 @@ async def ensure_provider_model_extra_guidance_column(db: Session) -> None:
 async def ensure_legacy_routing_slots_removed(db: Session) -> None:
     """Drop capability-assignment rows for slots that no longer exist
     (chat.router / chat.final_answer — removed with the single-agent merge;
-    the planner writes the answers). A stale row only misleads operators into
-    configuring a model that is never used. chat.memory_decision stays: it is
-    a real optional slot (assigned → that model decides memory retrieval;
-    empty → the decision step is off). Idempotent."""
+    chat.memory_decision — removed with System Cognition, memory now lives
+    behind hooks). A stale row only misleads operators into configuring a model
+    that is never used. Idempotent."""
     try:
         db.execute(text(
             "DELETE FROM capability_assignments "
-            "WHERE slot IN ('chat.router', 'chat.final_answer', 'meeting.profile_generator')"
+            "WHERE slot IN ('chat.router', 'chat.final_answer', 'meeting.profile_generator', "
+            "'chat.memory_decision')"
         ))
         db.commit()
     except Exception:
@@ -652,121 +583,10 @@ async def ensure_transfer_schedule_columns(db: Session) -> None:
     db.commit()
 
 
-async def ensure_system_cognition_embedding_columns(db: Session) -> None:
-    """
-    SQLAlchemy create_all() does not alter existing tables.
-    This makes local/dev DB upgrades idempotent without needing Alembic yet.
-    """
-    inspector = inspect(db.bind)
-
-    table_columns = {
-        "system_memories": {
-            "embedding": "JSON",
-            "embedding_model": "VARCHAR(120)",
-            "embedding_hash": "VARCHAR(64)",
-            "embedding_updated_at": "VARCHAR(64)",
-        },
-        "system_beliefs": {
-            "embedding": "JSON",
-            "embedding_model": "VARCHAR(120)",
-            "embedding_hash": "VARCHAR(64)",
-            "embedding_updated_at": "VARCHAR(64)",
-        },
-    }
-
-    for table_name, columns in table_columns.items():
-        existing_columns = {column["name"] for column in inspector.get_columns(table_name)}
-
-        for column_name, column_type in columns.items():
-            if column_name in existing_columns:
-                continue
-
-            db.execute(
-                text(
-                    f"ALTER TABLE {table_name} "
-                    f"ADD COLUMN {column_name} {column_type}"
-                )
-            )
-
-    db.commit()
-
-
 def _has_openai_key() -> bool:
     from services.providers.openai_key import registry_openai_api_key
     return bool((registry_openai_api_key() or "").strip())
 
-
-async def bootstrap_system_cognition_embeddings(db: Session) -> None:
-    """
-    One-shot/idempotent embedding backfill.
-
-    Enable manually with:
-      BOOTSTRAP_SYSTEM_COGNITION_EMBEDDINGS=true
-
-    Existing rows with embeddings are skipped.
-    """
-    if not bool(getattr(settings, "BOOTSTRAP_SYSTEM_COGNITION_EMBEDDINGS", False)):
-        return
-
-    if not _has_openai_key():
-        raise RuntimeError(
-            "BOOTSTRAP_SYSTEM_COGNITION_EMBEDDINGS=true but no OpenAI provider with "
-            "an API key is registered."
-        )
-
-    from services.openai_service import OpenAIResponsesService
-    from repository.system_cognition.memory_repository import MemoryRepository
-    from repository.system_cognition.belief_repository import BeliefRepository
-    from services.system_cognition.system_embedding_service import SystemEmbeddingService
-
-    openai = OpenAIResponsesService()  # OpenAI key resolved lazily from the registry
-    embedding_service = SystemEmbeddingService(openai_service=openai)
-    memory_repo = MemoryRepository()
-    belief_repo = BeliefRepository()
-
-    batch_size = int(getattr(settings, "SYSTEM_COGNITION_EMBEDDING_BATCH_SIZE", 64))
-    max_batches = int(getattr(settings, "BOOTSTRAP_SYSTEM_COGNITION_EMBEDDING_MAX_BATCHES", 100))
-
-    for _ in range(max_batches):
-        memories = await memory_repo.records_missing_embeddings(limit=batch_size)
-        if not memories:
-            break
-
-        texts = [embedding_service.memory_text(memory) for memory in memories]
-        embedded_items = embedding_service.embed_batch(texts)
-
-        for memory, embedded in zip(memories, embedded_items):
-            await memory_repo.update_embedding(
-                memory_id=memory["id"],
-                embedding=embedded["embedding"],
-                embedding_model=embedded["embedding_model"],
-                embedding_hash=embedded["embedding_hash"],
-                embedding_updated_at=embedded["embedding_updated_at"],
-            )
-
-    for _ in range(max_batches):
-        beliefs = await belief_repo.records_missing_embeddings(limit=batch_size)
-        if not beliefs:
-            break
-
-        texts = [embedding_service.belief_text(belief) for belief in beliefs]
-        embedded_items = embedding_service.embed_batch(texts)
-
-        for belief, embedded in zip(beliefs, embedded_items):
-            await belief_repo.update_embedding(
-                belief_id=belief["id"],
-                embedding=embedded["embedding"],
-                embedding_model=embedded["embedding_model"],
-                embedding_hash=embedded["embedding_hash"],
-                embedding_updated_at=embedded["embedding_updated_at"],
-            )
-
-
-# ── Fresh-install bootstrap of defaults (idempotent, only-if-missing) ─────────
-# A clean DB (a new deploy via the setup wizard) otherwise has no Builtin tool
-# server, no system-skill contracts and no agent — so the app is unusable. These
-# create the minimum needed WITHOUT reintroducing catalog seeding: each only adds
-# what is missing and never edits or overwrites existing rows.
 
 async def ensure_builtin_mcp_server(db: Session) -> None:
     """Ensure the always-on 'Builtin' MCP server row exists (server_type=builtin).
@@ -935,8 +755,6 @@ async def run_bootstrap(db: Session) -> None:
     # Phase 7: legacy chat-folder projects → categories (dry-run unless
     # FOLDER_PROJECT_MIGRATION_APPLY=true).
     await migrate_folder_projects_to_categories(db)
-    # Phase 7 follow-up: attribute thread-scoped cognition to its origin project.
-    await backfill_cognition_project_ids(db)
     await ensure_user_roles_column(db)
     await ensure_message_important_column(db)
     await ensure_message_steps_column(db)
@@ -952,8 +770,6 @@ async def run_bootstrap(db: Session) -> None:
     await migrate_org_routing_to_project_routing(db)
     await ensure_meeting_profile_action_policy_column(db)
     await ensure_transfer_schedule_columns(db)
-    await ensure_system_cognition_embedding_columns(db)
-    await bootstrap_system_cognition_embeddings(db)
     # LLM runtime behaviour toggles (prompt caching, OpenAI server-side session) so they
     # exist with the intended defaults and show up in the AI Models UI.
     from services.llm_runtime_settings import ensure_seeded as ensure_llm_runtime_settings

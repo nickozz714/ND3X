@@ -228,7 +228,7 @@ class LLMRouter:
             # Fase 4 — decision/generator slots on a CLI-agent provider. A CLI agent
             # can't enforce response_format, so instead of silently dropping the
             # schema we put it IN the prompt and rely on tolerant JSON parsing. This
-            # gives memory_decision/auto_decision/wizards a real agent mode (no
+            # gives auto_decision/wizards a real agent mode (no
             # fallback to another model).
             import json as _json
             _schema_directive = (

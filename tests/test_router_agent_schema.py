@@ -31,7 +31,7 @@ def _router(provider):
 def test_cli_agent_gets_schema_in_prompt_not_response_format():
     p = _Provider(is_cli_agent=True, supports_structured_output=False)
     asyncio.run(_router(p).ask_orchestration_async(
-        "decide", role="memory_decision:planner", json_schema=_SCHEMA, instructions="Base."))
+        "decide", role="cognition:planner", json_schema=_SCHEMA, instructions="Base."))
     assert "JSON object matching this schema" in p.captured["instructions"]
     assert '"ok"' in p.captured["instructions"]
     assert p.captured["response_format"] is None  # a CLI agent can't enforce it
@@ -40,7 +40,7 @@ def test_cli_agent_gets_schema_in_prompt_not_response_format():
 def test_structured_provider_still_uses_response_format():
     p = _Provider(is_cli_agent=False, supports_structured_output=True)
     asyncio.run(_router(p).ask_orchestration_async(
-        "decide", role="memory_decision:planner", json_schema=_SCHEMA, instructions="Base."))
+        "decide", role="cognition:planner", json_schema=_SCHEMA, instructions="Base."))
     # Schema goes via response_format, NOT injected into the prompt.
     assert p.captured["response_format"]["type"] == "json_schema"
     assert "JSON object matching this schema" not in (p.captured["instructions"] or "")

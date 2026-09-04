@@ -7,7 +7,6 @@ from services.assistants.assistant_service import AssistantService
 from services.assistants.output_validator import AssistantOutputValidator
 from services.assistants.tool_guard import AssistantToolGuard
 from services.audit_service import AuditService
-from services.system_cognition.factory import create_system_cognition_service
 from services.assistants.orchestration.pending import (
     PendingStore,
     is_confirmation_text,
@@ -37,8 +36,6 @@ from services.assistants.orchestration.formatting import (
     build_result,
 )
 from services.assistants.orchestration.pipeline_runner_factory import AssistantPipelineRunnerFactory
-from services.system_cognition.memory_injection_service import MemoryInjectionService
-from services.system_cognition.memory_retrieval_policy import MemoryRetrievalPolicy
 
 log = get_logger(__name__)
 
@@ -75,16 +72,6 @@ class AssistantOrchestrator:
         self.assistant_service: AssistantService = assistant_service
         self.mcp_client_factory = mcp_client_factory
 
-        self.system_cognition_allowed = bool(application_setting_service.get_from_code("system_cognition_allowed", is_bool=True))
-        # Cognition is an OPTIONAL capability: with no model assigned to the
-        # chat.cognition slot it is disabled and skipped entirely (no fallback).
-        caps = getattr(self.openai, "capabilities", None)
-        if caps is not None and not caps.get("cognition", False):
-            if self.system_cognition_allowed:
-                log.infox("System cognition uitgeschakeld: geen model toegewezen aan chat.cognition")
-            self.system_cognition_allowed = False
-        print(f"system_cognition_allowed: {self.system_cognition_allowed}")
-
         self.runtime = RuntimeResolver(self.assistant_service)
         log.debugx("RuntimeResolver aangemaakt voor AssistantOrchestrator")
 
@@ -120,16 +107,6 @@ class AssistantOrchestrator:
         self.tracer = OrchestratorTracer(self.audit)
         log.debugx("OrchestratorTracer aangemaakt voor AssistantOrchestrator")
 
-        self.system_cognition, self.system_cognition_dispatcher = create_system_cognition_service(
-            openai_service=self.openai,
-        )
-        self.memory_injection = MemoryInjectionService()
-        log.infox(
-            "System cognition componenten gekoppeld aan AssistantOrchestrator",
-            has_system_cognition=self.system_cognition is not None,
-            has_dispatcher=self.system_cognition_dispatcher is not None,
-        )
-
         self.workflow_service = workflow_service
         self.pipeline_runner = AssistantPipelineRunnerFactory(
             openai_service=self.openai,
@@ -161,23 +138,7 @@ class AssistantOrchestrator:
             has_pipeline_runner=self.pipeline_runner is not None,
         )
 
-        self.memory_retrieval_policy = MemoryRetrievalPolicy(
-            memory_repo=self.system_cognition.memory_repo,
-            openai_service=self.openai,
-        )
-
-    def _cognition_thread_id(self, session_id: Optional[str]) -> Optional[str]:
-        if not session_id:
-            return None
-
-        value = str(session_id)
-
-        if value.startswith("cognition_"):
-            return value
-
-        return f"cognition_{value}"
-
-    async def _inject_planner_memories(
+    async def _run_prompt_hooks(
             self,
             *,
             payload: Dict[str, Any],
@@ -187,344 +148,66 @@ class AssistantOrchestrator:
             trace: List[dict],
             progress_cb: ProgressCallback = None,
     ) -> Dict[str, Any]:
-        if not self.system_cognition_allowed:
-            return payload
+        """Fire the UserPromptSubmit hooks and put whatever they return into the
+        payload, so the prompt builder can prepend it to this turn's context.
 
-        if not bool(getattr(settings, "PLANNER_MEMORY_INJECTION_ENABLED", True)):
-            payload["_planner_memory_context_injected"] = True
-            payload["_planner_memory_context"] = {
-                "cognition_thread_id": self._cognition_thread_id(session_id) if session_id else None,
-                "project_id": payload.get("project_id") or payload.get("_project_id"),
-                "memories": [],
-                "beliefs": [],
-                "instructions": {
-                    "purpose": "Planner memory injection disabled by setting.",
-                },
-            }
-            return payload
+        This is the seam where long-term memory lives now. ND3X itself remembers
+        nothing across threads; a hook asks whatever store the operator hung on
+        it (HiveMind/Nectar, a vector DB, a wiki) and hands the answer back.
 
-        if not session_id:
+        Never raises for an ordinary hook failure — a memory backend being down
+        degrades the turn, it does not break it. The one exception is a hook the
+        operator explicitly marked as required (on_error="fail"), which is
+        allowed to abort the turn; that is a deliberate policy choice and it
+        surfaces to the user as an error rather than a silently thinner answer.
+        """
+        if payload.get("_hook_context_injected"):
             return payload
-
         if payload.get("_workflow_background"):
+            # Background workflow steps are not a user turn; firing a recall hook
+            # there would inject a person's context into unattended work.
             return payload
 
-        if payload.get("_planner_memory_context_injected"):
-            return payload
+        from services.hooks.hook_service import EVENT_USER_PROMPT_SUBMIT, HookAborted, HookService
 
-        cognition_thread_id = self._cognition_thread_id(session_id)
         project_id = payload.get("project_id") or payload.get("_project_id")
-        active_state = payload.get("_active_conversation_state") or {}
+        org_id = payload.get("org_id") or payload.get("_org_id")
 
+        from db.database import SessionLocal
+        db = SessionLocal()
         try:
-            decision = await self.system_cognition.decide_planner_memory_retrieval(
-                question=question,
-                active_conversation_state=active_state,
-                thread_id=session_id,
-                project_id=project_id,
-                turn_id=turn_id,
-                trace=trace,
-                progress_cb=progress_cb,
-                model=None,  # role memory_decision: → chat.memory_decision slot
-            )
-
-            requested_scopes = decision.get("scopes") or []
-            requested_types = decision.get("types") or []
-
-            self.tracer.trace(
-                trace,
-                thread_id=session_id,
-                turn_id=turn_id,
-                type="planner_memory_retrieval_decision",
-                summary=(
-                        "Planner memory retrieval: "
-                        + ("enabled" if decision.get("should_retrieve") else "skipped")
-                ),
-                data={
-                    "should_retrieve": bool(decision.get("should_retrieve")),
-                    "reason": decision.get("reason"),
-                    "query": decision.get("query"),
-                    "requested_scopes": requested_scopes,
-                    "requested_types": requested_types,
-                    "cognition_thread_id": cognition_thread_id,
-                    "project_id": project_id,
-                },
-                progress_cb=progress_cb,
-            )
-
-            if not decision.get("should_retrieve"):
-                payload["_planner_memory_context"] = {
-                    "cognition_thread_id": cognition_thread_id,
-                    "project_id": project_id,
-                    "memories": [],
-                    "beliefs": [],
-                    "instructions": {
-                        "purpose": "Planner memory retrieval skipped by nano decision.",
-                    },
-                }
-                payload["_planner_memory_context_injected"] = True
-                return payload
-
-            raw_context = await self.memory_retrieval_policy.retrieve_planner_candidates(
-                query=decision.get("query") or question,
-                real_thread_id=session_id,
-                cognition_thread_id=cognition_thread_id,
-                project_id=project_id,
-                requested_scopes=requested_scopes,
-                requested_types=requested_types,
-            )
-
-            debug = raw_context.get("_retrieval_debug") or {}
-
-            self.tracer.trace(
-                trace,
-                thread_id=session_id,
-                turn_id=turn_id,
-                type="planner_memory_candidates_filtered",
-                summary=(
-                    f"Planner memory candidates filtered: "
-                    f"{debug.get('kept_count', 0)} kept / "
-                    f"{debug.get('candidate_count', 0)} candidates"
-                ),
-                data=debug,
-                progress_cb=progress_cb,
-            )
-
-            planner_context = await self.memory_injection.build_planner_context(
-                real_thread_id=session_id,
-                raw_context=raw_context,
-                max_memories=3,
-                max_beliefs=0,
-            )
-
-            payload["_planner_memory_context"] = {
-                "cognition_thread_id": cognition_thread_id,
+            service = HookService(db, org_id=org_id, project_id=project_id)
+            context = await service.run_user_prompt_submit({
+                "prompt": question,
+                "thread_id": session_id,
                 "project_id": project_id,
-                "memories": planner_context.get("memories") or [],
-                "beliefs": [],
-                "instructions": planner_context.get("instructions") or {},
-            }
-            payload["_planner_memory_context_injected"] = True
+                "org_id": org_id,
+                "turn_id": turn_id,
+            })
+        except HookAborted:
+            raise
+        except Exception as exc:  # noqa: BLE001 — hooks must never break a turn
+            log.warningx("UserPromptSubmit-hooks mislukt; turn gaat door zonder hook-context",
+                         session_id=session_id, turn_id=turn_id, error=str(exc)[:300])
+            payload["_hook_context_injected"] = True
+            return payload
+        finally:
+            db.close()
 
-            injected_ids = planner_context.get("_injected_ids") or []
-
+        payload["_hook_context_injected"] = True
+        if context.strip():
+            payload["_hook_context"] = context
             self.tracer.trace(
                 trace,
                 thread_id=session_id,
                 turn_id=turn_id,
-                type="planner_memory_injected",
-                summary=(
-                    f"Injected planner memory context: "
-                    f"{len(payload['_planner_memory_context']['memories'])} memories, 0 beliefs"
-                ),
-                data={
-                    "cognition_thread_id": cognition_thread_id,
-                    "project_id": project_id,
-                    "memory_count": len(payload["_planner_memory_context"]["memories"]),
-                    "belief_count": 0,
-                    "injected_ids": injected_ids,
-                    "memories": payload["_planner_memory_context"]["memories"],
-                    "beliefs": [],
-                },
+                type="hook_context_injected",
+                summary=f"UserPromptSubmit-hooks leverden {len(context)} tekens context",
+                data={"chars": len(context), "preview": context[:1000],
+                      "project_id": project_id},
                 progress_cb=progress_cb,
             )
-
-            return payload
-
-        except Exception as exc:
-            log.warningx(
-                "Planner memory retrieval/injection mislukt; doorgaan zonder planner memories",
-                session_id=session_id,
-                cognition_thread_id=cognition_thread_id,
-                project_id=project_id,
-                turn_id=turn_id,
-                error=repr(exc),
-            )
-
-            self.tracer.trace(
-                trace,
-                thread_id=session_id,
-                turn_id=turn_id,
-                type="planner_memory_injection_failed",
-                level="warn",
-                summary="Planner memory injection failed; continuing without planner memories",
-                data={
-                    "error": repr(exc),
-                    "cognition_thread_id": cognition_thread_id,
-                    "project_id": project_id,
-                },
-                progress_cb=progress_cb,
-            )
-
-            payload["_planner_memory_context_injected"] = True
-            payload["_planner_memory_context"] = {
-                "cognition_thread_id": cognition_thread_id,
-                "project_id": project_id,
-                "memories": [],
-                "beliefs": [],
-                "instructions": {},
-            }
-
-            return payload
-
-    async def _inject_router_memories(
-            self,
-            *,
-            payload: Dict[str, Any],
-            question: str,
-            session_id: Optional[str],
-            turn_id: int,
-            trace: List[dict],
-            progress_cb: ProgressCallback = None,
-    ) -> Dict[str, Any]:
-        if not self.system_cognition_allowed:
-            return payload
-
-        if not session_id:
-            return payload
-
-        if payload.get("_workflow_background"):
-            return payload
-
-        if payload.get("_router_memory_context_injected"):
-            return payload
-
-        router_thread_id = "cognition_router"
-        active_state = payload.get("_active_conversation_state") or {}
-        project_id = payload.get("project_id") or payload.get("_project_id")
-
-        try:
-            decision = await self.system_cognition.decide_router_memory_retrieval(
-                question=question,
-                active_conversation_state=active_state,
-                thread_id=session_id,
-                project_id=project_id,
-                turn_id=turn_id,
-                trace=trace,
-                progress_cb=progress_cb,
-                model=None,  # role memory_decision: → chat.memory_decision slot
-            )
-
-            self.tracer.trace(
-                trace,
-                thread_id=session_id,
-                turn_id=turn_id,
-                type="router_memory_retrieval_decision",
-                summary=(
-                        "Router memory retrieval: "
-                        + ("enabled" if decision.get("should_retrieve") else "skipped")
-                ),
-                data={
-                    "should_retrieve": bool(decision.get("should_retrieve")),
-                    "reason": decision.get("reason"),
-                    "query": decision.get("query"),
-                },
-                progress_cb=progress_cb,
-            )
-
-            if not decision.get("should_retrieve"):
-                payload["_router_memory_context"] = {
-                    "router_thread_id": router_thread_id,
-                    "memories": [],
-                    "beliefs": [],
-                    "instructions": {
-                        "purpose": "Router memory retrieval skipped by nano decision.",
-                    },
-                }
-                payload["_router_memory_context_injected"] = True
-                return payload
-
-            raw_context = await self.memory_retrieval_policy.retrieve_router_candidates(
-                query=decision.get("query") or question,
-            )
-
-            debug = raw_context.get("_retrieval_debug") or {}
-
-            self.tracer.trace(
-                trace,
-                thread_id=session_id,
-                turn_id=turn_id,
-                type="router_memory_candidates_filtered",
-                summary=(
-                    f"Router memory candidates filtered: "
-                    f"{debug.get('kept_count', 0)} kept / "
-                    f"{debug.get('candidate_count', 0)} candidates"
-                ),
-                data=debug,
-                progress_cb=progress_cb,
-            )
-
-            router_context = await self.memory_injection.build_router_context(
-                real_thread_id=session_id,
-                raw_context=raw_context,
-                max_memories=3,
-                max_beliefs=0,
-            )
-
-            payload["_router_memory_context"] = {
-                "router_thread_id": router_thread_id,
-                "memories": router_context.get("memories") or [],
-                "beliefs": [],
-                "instructions": router_context.get("instructions") or {},
-            }
-            payload["_router_memory_context_injected"] = True
-
-            injected_ids = router_context.get("_injected_ids") or []
-
-            self.tracer.trace(
-                trace,
-                thread_id=session_id,
-                turn_id=turn_id,
-                type="router_memory_injected",
-                summary=(
-                    f"Injected router memory context: "
-                    f"{len(payload['_router_memory_context']['memories'])} memories, 0 beliefs"
-                ),
-                data={
-                    "router_thread_id": router_thread_id,
-                    "memory_count": len(payload["_router_memory_context"]["memories"]),
-                    "belief_count": 0,
-                    "injected_ids": injected_ids,
-                    "memories": payload["_router_memory_context"]["memories"],
-                    "beliefs": [],
-                },
-                progress_cb=progress_cb,
-            )
-
-            return payload
-
-        except Exception as exc:
-            log.warningx(
-                "Router memory retrieval/injection mislukt; doorgaan zonder router memories",
-                session_id=session_id,
-                router_thread_id=router_thread_id,
-                turn_id=turn_id,
-                error=repr(exc),
-            )
-
-            self.tracer.trace(
-                trace,
-                thread_id=session_id,
-                turn_id=turn_id,
-                type="router_memory_injection_failed",
-                level="warn",
-                summary="Router memory injection failed; continuing without router memories",
-                data={
-                    "error": repr(exc),
-                    "router_thread_id": router_thread_id,
-                },
-                progress_cb=progress_cb,
-            )
-
-            payload["_router_memory_context_injected"] = True
-            payload["_router_memory_context"] = {
-                "router_thread_id": router_thread_id,
-                "memories": [],
-                "beliefs": [],
-                "instructions": {},
-            }
-
-            return payload
+        return payload
 
     async def _postprocess_result(self, result, *, question, session_id, model):
         log.infox(
@@ -564,7 +247,7 @@ class AssistantOrchestrator:
         )
         return result
 
-    def _enqueue_system_cognition(
+    def _fire_turn_end_hooks(
             self,
             *,
             question: str,
@@ -572,45 +255,25 @@ class AssistantOrchestrator:
             session_id: Optional[str],
             turn_id: int,
             project_id: Optional[str] = None,
+            org_id: Optional[int] = None,
     ) -> None:
-        cognition_thread_id = self._cognition_thread_id(session_id) or "cognition_global"
+        """Hand the finished turn to the TurnEnd hooks so an external memory can
+        decide what to keep. Fire-and-forget: the user already has their answer
+        and must never wait on a write-back."""
+        from services.hooks.hook_service import dispatch_turn_end
 
-        log.infox(
-            "System cognition enqueue gestart",
-            session_id=session_id,
-            cognition_thread_id=cognition_thread_id,
-            turn_id=turn_id,
-            question_length=len(question or ""),
-            answer_length=len(answer or ""),
-            has_dispatcher=self.system_cognition_dispatcher is not None,
+        dispatch_turn_end(
+            {
+                "thread_id": session_id,
+                "turn_id": turn_id,
+                "project_id": project_id,
+                "org_id": org_id,
+                "question": question or "",
+                "answer": answer or "",
+            },
+            org_id=org_id,
+            project_id=project_id,
         )
-
-        try:
-            self.system_cognition_dispatcher.enqueue(
-                question=question,
-                answer=answer or "",
-                thread_id=cognition_thread_id,
-                project_id=project_id,
-                turn_id=turn_id,
-                trace=[],
-                progress_cb=None,
-            )
-
-            log.infox(
-                "System cognition enqueue gelukt",
-                session_id=session_id,
-                cognition_thread_id=cognition_thread_id,
-                turn_id=turn_id,
-            )
-
-        except Exception as e:
-            log.errorx(
-                "System cognition enqueue mislukt",
-                session_id=session_id,
-                cognition_thread_id=cognition_thread_id,
-                turn_id=turn_id,
-                error=repr(e),
-            )
 
     def _resolve_handoff_full_answer(self, handoff: Dict[str, Any]) -> Optional[str]:
         log.debugx(
@@ -1262,14 +925,14 @@ class AssistantOrchestrator:
                         session_id=session_id,
                         model=model,
                     )
-                    if self.system_cognition_allowed:
-                        self._enqueue_system_cognition(
-                            question=original_question,
-                            answer=final_result.get("answer") or "",
-                            session_id=session_id,
-                            turn_id=turn_id,
-                            project_id=(payload or {}).get("project_id") or (payload or {}).get("_project_id"),
-                        )
+                    self._fire_turn_end_hooks(
+                        question=original_question,
+                        answer=final_result.get("answer") or "",
+                        session_id=session_id,
+                        turn_id=turn_id,
+                        project_id=(payload or {}).get("project_id") or (payload or {}).get("_project_id"),
+                        org_id=(payload or {}).get("org_id") or (payload or {}).get("_org_id"),
+                    )
                     return final_result
 
                 tool_calls = pending.get("tool_calls") or []
@@ -1343,14 +1006,14 @@ class AssistantOrchestrator:
                     answer_length=len(answer or ""),
                     doc_count=len(docs_from_mutation),
                 )
-                if self.system_cognition_allowed:
-                    self._enqueue_system_cognition(
-                        question=question,
-                        answer=final_result.get("answer") or "",
-                        session_id=session_id,
-                        turn_id=turn_id,
-                        project_id=(payload or {}).get("project_id") or (payload or {}).get("_project_id"),
-                    )
+                self._fire_turn_end_hooks(
+                    question=question,
+                    answer=final_result.get("answer") or "",
+                    session_id=session_id,
+                    turn_id=turn_id,
+                    project_id=(payload or {}).get("project_id") or (payload or {}).get("_project_id"),
+                    org_id=(payload or {}).get("org_id") or (payload or {}).get("_org_id"),
+                )
 
                 return final_result
 
@@ -1377,7 +1040,7 @@ class AssistantOrchestrator:
                 pending_action=pending,
             )
 
-        payload = await self._inject_router_memories(
+        payload = await self._run_prompt_hooks(
             payload=payload,
             question=question,
             session_id=session_id,
@@ -1386,26 +1049,13 @@ class AssistantOrchestrator:
             progress_cb=progress_cb,
         )
 
-        # payload = await self._inject_planner_memories(
-        #     payload=payload,
-        #     question=question,
-        #     session_id=session_id,
-        #     turn_id=turn_id,
-        #     trace=trace,
-        #     progress_cb=progress_cb,
-        # )
-
         log.debugx(
-            "Memory contexts toegevoegd aan payload",
+            "Hook-context toegevoegd aan payload",
             session_id=session_id,
             turn_id=turn_id,
             payload_keys=list(payload.keys()),
-            has_router_memory_context=bool(payload.get("_router_memory_context")),
-            has_planner_memory_context=bool(payload.get("_planner_memory_context")),
-            router_memory_count=len((payload.get("_router_memory_context") or {}).get("memories") or []),
-            router_belief_count=len((payload.get("_router_memory_context") or {}).get("beliefs") or []),
-            planner_memory_count=len((payload.get("_planner_memory_context") or {}).get("memories") or []),
-            planner_belief_count=len((payload.get("_planner_memory_context") or {}).get("beliefs") or []),
+            has_hook_context=bool(payload.get("_hook_context")),
+            hook_context_chars=len(payload.get("_hook_context") or ""),
         )
 
         if getattr(settings, "SINGLE_AGENT_MODE", False):
@@ -1429,17 +1079,14 @@ class AssistantOrchestrator:
                 session_id=session_id,
                 model=model,
             )
-            # Gate cognition on trivial turns: a direct answer or clarifying question did
-            # no real work and should not spawn memory/belief extraction.
-            trivial_turn = (final_result.get("mode") or "").strip() in {"answer", "ask_user"}
-            if self.system_cognition_allowed and not trivial_turn:
-                self._enqueue_system_cognition(
-                    question=question,
-                    answer=final_result.get("answer") or "",
-                    session_id=session_id,
-                    turn_id=turn_id,
-                    project_id=(payload or {}).get("project_id") or (payload or {}).get("_project_id"),
-                )
+            self._fire_turn_end_hooks(
+                question=question,
+                answer=final_result.get("answer") or "",
+                session_id=session_id,
+                turn_id=turn_id,
+                project_id=(payload or {}).get("project_id") or (payload or {}).get("_project_id"),
+                org_id=(payload or {}).get("org_id") or (payload or {}).get("_org_id"),
+            )
             return final_result
 
         router_payload = self.router.build_router_payload(payload=payload, thread_id=session_id)
@@ -1637,14 +1284,14 @@ class AssistantOrchestrator:
             mode=final_result.get("mode") if isinstance(final_result, dict) else None,
             answer_length=len((final_result.get("answer") or "") if isinstance(final_result, dict) else ""),
         )
-        if self.system_cognition_allowed:
-            self._enqueue_system_cognition(
-                question=question,
-                answer=final_result.get("answer") or "",
-                session_id=session_id,
-                turn_id=turn_id,
-                project_id=(payload or {}).get("project_id") or (payload or {}).get("_project_id"),
-            )
+        self._fire_turn_end_hooks(
+            question=question,
+            answer=final_result.get("answer") or "",
+            session_id=session_id,
+            turn_id=turn_id,
+            project_id=(payload or {}).get("project_id") or (payload or {}).get("_project_id"),
+            org_id=(payload or {}).get("org_id") or (payload or {}).get("_org_id"),
+        )
 
         log.infox(
             "AssistantOrchestrator run afgerond",

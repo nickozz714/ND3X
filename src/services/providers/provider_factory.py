@@ -43,8 +43,8 @@ def role_to_slot(role: Optional[str]) -> str:
 
     Roles look like: 'router:{turn}', 'writer:{name}:{turn}' (final answer),
     'assistant:{name}' / 'workflow_planner:...' / 'planner_continue:...' (planner),
-    'cognition:{name}' (memory/belief extraction), 'memory_decision:{kind}'
-    (whether to retrieve memories). Each maps to its own capability slot so a
+    'cognition:{name}' (background generation: wizards, compaction). Each maps
+    to its own capability slot so a
     distinct model can be assigned per internal step.
     """
     r = (role or "")
@@ -52,8 +52,6 @@ def role_to_slot(role: Optional[str]) -> str:
         return "chat.router"
     if r.startswith("writer:"):
         return "chat.final_answer"
-    if r.startswith("memory_decision:"):
-        return "chat.memory_decision"
     if r.startswith("cognition:"):
         return "chat.cognition"
     return "chat.planner"
@@ -61,10 +59,10 @@ def role_to_slot(role: Optional[str]) -> str:
 
 # Internal utility/decision roles keep their OWN assigned slot even when a model
 # is force-picked in the chat UI: that pick drives the conversation's answer, not
-# the cheap background bookkeeping (memory retrieval / cognition) the operator set
+# the cheap background bookkeeping (cognition) the operator set
 # deliberately. Without this, picking e.g. an opus conversation model silently
-# dragged memory_decision/cognition onto it too, ignoring their (e.g. OpenAI) slot.
-_FORCE_EXEMPT_ROLE_PREFIXES = ("memory_decision:", "cognition:")
+# dragged cognition onto it too, ignoring their (e.g. OpenAI) slot.
+_FORCE_EXEMPT_ROLE_PREFIXES = ("cognition:",)
 
 
 def role_ignores_forced_pick(role: Optional[str]) -> bool:

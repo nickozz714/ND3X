@@ -33,7 +33,7 @@ Aggregate usage, broken down three ways:
 
 - **By model** — which models consumed the most tokens.
 - **By provider** — cloud vs local, OpenAI vs Anthropic, etc.
-- **By stage** — which part of a turn (skill selection, execution/answer, cognition,
+- **By stage** — which part of a turn (skill selection, execution/answer, background reasoning,
   memory, …) is spending tokens.
 
 There's also a **per-thread** breakdown listing recent conversations with their token

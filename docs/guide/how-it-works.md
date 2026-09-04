@@ -54,16 +54,20 @@ setting variables, HTTP requests, notifications, artifacts, and more.
 
 See [workflows.md](workflows.md) for the hands-on version.
 
-## Cognition & memory (after the turn)
+## Memory (hooks)
 
-After a non-trivial turn, ND3X can do background **cognition**: interpret what
-happened, extract durable **memories** and beliefs, optionally run **curiosity**
-research, and retrieve relevant memories to inform future turns. The whole thing is
-**gated on triviality** — greetings, confirmations, and routine CRUD skip it entirely,
-so it costs nothing when there's nothing to learn.
+ND3X has **no long-term memory of its own**. It used to — a built-in cognition
+pipeline that mined every turn for memories and beliefs — but that meant a second,
+private memory next to whatever store you already run.
 
-Retrieved memories are injected into a thread **once**, so the same memory isn't
-repeated. And when a thread gets long, **compaction** summarises it and continues from
+Memory now lives outside, behind **hooks**. Before a turn, a `UserPromptSubmit`
+hook is asked what the outside world knows that matters here, and its answer is
+prepended to the context. After a turn, a `TurnEnd` hook gets the question and
+answer so your store can decide what to keep. Point them at HiveMind/Nectar, a
+vector store, a wiki — or hang nothing on them, in which case ND3X simply has no
+long-term memory. See [hooks](../HOOKS.md).
+
+When a thread gets long, **compaction** summarises it and continues from
 `{summary + recent turns}` — so long conversations keep running (see
 [usage.md](usage.md)).
 
@@ -73,7 +77,7 @@ Every LLM call resolves its model from a **routing slot**. An unassigned slot me
 that capability is **explicitly off** — a clear disabled state, never a silent default.
 
 - **Simple** view assigns one chat model everywhere; **Advanced** exposes optional
-  specialised slots (skill selection, cognition, and the media slots).
+  specialised slots (skill selection, background reasoning, and the media slots).
 - **Cloud or local** are the same to the platform: local models (via Ollama) are just
   another provider behind the same slots.
 - **Keys are encrypted** in the database (not `.env`) and decrypted only when needed.

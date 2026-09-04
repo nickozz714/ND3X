@@ -101,9 +101,9 @@ def test_sessions_collapse_fine_grained_roles(db):
     svc.record(thread_id="t1", input_tokens=100, output_tokens=0, role="router:1")
     svc.record(thread_id="t1", input_tokens=200, output_tokens=0, role="router:2")
     svc.record(thread_id="t1", input_tokens=50, output_tokens=0, role="writer:asst:3")
-    svc.record(thread_id="t1", input_tokens=30, output_tokens=0, role="memory_decision:router")
+    svc.record(thread_id="t1", input_tokens=30, output_tokens=0, role="cognition:router")
     by_stage = svc.sessions()[0]["by_stage"]
-    assert by_stage == {"router": 300, "writer": 50, "memory_decision": 30}
+    assert by_stage == {"router": 300, "writer": 50, "cognition": 30}
 
 
 def test_summary_by_stage(db):

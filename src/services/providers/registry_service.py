@@ -255,7 +255,7 @@ class ProviderRegistryService:
 
     def set_assignment(self, slot: str, provider_model_id: Optional[int]) -> CapabilityAssignmentRead:
         # Only canonical slots may be assigned — stale rows for removed slots
-        # (chat.router / chat.final_answer / chat.memory_decision) confused
+        # (chat.router / chat.final_answer) confused
         # operators into configuring models that were never used.
         from services.providers.capability_router import ALL_SLOTS
         if slot not in ALL_SLOTS:

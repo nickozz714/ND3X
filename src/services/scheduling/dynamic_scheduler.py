@@ -32,7 +32,6 @@ class DynamicScheduler:
 
     Use this for:
     - workflow schedule ticks
-    - system cognition queued curiosity processing
     - future internal maintenance tasks
 
     It does not replace workers that process their own queue continuously.

@@ -1,4 +1,4 @@
-"""Web-research tool for the curiosity/cognition system.
+"""Web-research tool for the agent.
 
 Provider-aware so cognition works out of the box WITHOUT any API key: by default
 it uses keyless DuckDuckGo, and only uses Exa when an Exa API key is configured.

@@ -769,7 +769,7 @@ async def maybe_log_prompt_turn(
             from db.database import SessionLocal
             from models.assistant_thread import AssistantProjectModel
             from models.prompt_log import PromptLog
-            from services.system_cognition.models import utc_now_iso
+            from utils.timestamps import utc_now_iso
             db = SessionLocal()
             try:
                 p = db.get(AssistantProjectModel, str(project_id))

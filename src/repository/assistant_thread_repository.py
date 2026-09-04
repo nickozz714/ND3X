@@ -10,33 +10,7 @@ from sqlalchemy import or_, func, select
 
 from db.database import SessionLocal
 from models.assistant_thread import AssistantThreadModel, AssistantThreadMessageModel
-from services.system_cognition.models import utc_now_iso
-
-
-def _delete_thread_cognition(db, thread_id: str) -> Dict[str, int]:
-    """Delete thread-scoped cognition rows. Returns per-table counts."""
-    from models.system_cognition import MemoryModel, BeliefModel, CuriosityJobModel
-    out = {"memories": 0, "beliefs": 0, "curiosity_jobs": 0}
-    out["memories"] = db.query(MemoryModel).filter(
-        MemoryModel.thread_id == thread_id).delete(synchronize_session=False)
-    out["beliefs"] = db.query(BeliefModel).filter(
-        BeliefModel.thread_id == thread_id).delete(synchronize_session=False)
-    out["curiosity_jobs"] = db.query(CuriosityJobModel).filter(
-        CuriosityJobModel.thread_id == thread_id).delete(synchronize_session=False)
-    return out
-
-
-def _delete_project_cognition(db, project_id: str) -> Dict[str, int]:
-    """Delete project-scoped cognition rows. Returns per-table counts."""
-    from models.system_cognition import MemoryModel, BeliefModel, CuriosityJobModel
-    out = {"memories": 0, "beliefs": 0, "curiosity_jobs": 0}
-    out["memories"] = db.query(MemoryModel).filter(
-        MemoryModel.project_id == project_id).delete(synchronize_session=False)
-    out["beliefs"] = db.query(BeliefModel).filter(
-        BeliefModel.project_id == project_id).delete(synchronize_session=False)
-    out["curiosity_jobs"] = db.query(CuriosityJobModel).filter(
-        CuriosityJobModel.project_id == project_id).delete(synchronize_session=False)
-    return out
+from utils.timestamps import utc_now_iso
 
 
 class AssistantThreadRepository:
@@ -326,18 +300,16 @@ class AssistantThreadRepository:
 
         await asyncio.to_thread(_run)
 
-    async def delete_thread(self, *, thread_id: str, delete_memories: bool = False) -> Optional[Dict[str, int]]:
-        """Delete a thread + its messages (and compaction rows). When
-        delete_memories is set, also delete the thread-scoped cognition
-        (memories, beliefs, curiosity jobs). Returns deletion counts, or None if
-        the thread does not exist."""
+    async def delete_thread(self, *, thread_id: str) -> Optional[Dict[str, int]]:
+        """Delete a thread + its messages (and compaction rows). Returns deletion
+        counts, or None if the thread does not exist."""
         def _run():
             db = SessionLocal()
             try:
                 row = db.get(AssistantThreadModel, thread_id)
                 if not row:
                     return None
-                counts = {"messages": 0, "memories": 0, "beliefs": 0, "curiosity_jobs": 0}
+                counts = {"messages": 0}
                 counts["messages"] = (
                     db.query(AssistantThreadMessageModel)
                     .filter(AssistantThreadMessageModel.thread_id == thread_id)
@@ -350,8 +322,6 @@ class AssistantThreadRepository:
                     ).delete(synchronize_session=False)
                 except Exception:
                     pass
-                if delete_memories:
-                    counts.update(_delete_thread_cognition(db, thread_id))
                 db.delete(row)
                 db.commit()
                 return counts
@@ -392,9 +362,9 @@ class AssistantThreadRepository:
     async def set_message_important(
         self, *, thread_id: str, message_id: str, important: bool
     ) -> Optional[Dict[str, Any]]:
-        """Toggle a message's `important` flag. Returns context for a forced
-        cognition pass ({message, question, answer, turn_id, project_id}) or None
-        if the message does not exist in the thread."""
+        """Toggle a message's `important` flag. Returns the turn's context
+        ({message, question, answer, turn_id, project_id}) so the caller can hand
+        it to the TurnEnd hooks, or None if the message is not in the thread."""
         def _run():
             db = SessionLocal()
             try:
@@ -405,7 +375,7 @@ class AssistantThreadRepository:
                 db.commit()
                 db.refresh(row)
 
-                # Build the turn's question/answer for cognition.
+                # Build the turn's question/answer for the hooks.
                 question = row.content if row.role == "user" else ""
                 answer = row.content if row.role == "assistant" else ""
                 if row.turn_id is not None:

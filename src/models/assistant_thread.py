@@ -144,8 +144,8 @@ class AssistantThreadMessageModel(Base):
     turn_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     sequence: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
-    # User-flagged "important" — forces this message into cognition
-    # (memory/belief/curiosity) regardless of the triviality router.
+    # User-flagged "important" — re-fires the TurnEnd hooks for this turn so an
+    # external memory backend can weight it more heavily.
     important: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
     # The agent's running commentary (narration + tool steps) that produced this

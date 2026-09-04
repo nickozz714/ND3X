@@ -81,8 +81,6 @@ async def lifespan(app: FastAPI):
     from services.assistants.ask_job_runtime import ask_job_service
     from services.assistants.ask_job_callbacks import boot_stdio_servers, stdio_process_manager
     from services.scheduling.dynamic_scheduler import DynamicScheduler
-    from services.system_cognition.factory import create_system_cognition_service
-    from services.system_cognition.system_curiosity_tick_service import SystemCuriosityTickService
     from services.workflows.workflow_schedule_tick_service import WorkflowScheduleTickService
     from services.workflows.workflow_worker import WorkflowWorker
     from services.providers.capability_router import log_resolved_models
@@ -139,14 +137,6 @@ async def lifespan(app: FastAPI):
         interval_seconds=getattr(settings, "WORKFLOW_WORKER_INTERVAL_SECONDS", 10),
         batch_size=getattr(settings, "WORKFLOW_WORKER_BATCH_SIZE", 3),
     )
-    system_cognition, _ = create_system_cognition_service(
-        openai_service=scheduler_openai,
-    )
-    system_curiosity_tick = SystemCuriosityTickService(
-        cognition_service=system_cognition,
-        batch_size=getattr(settings, "SYSTEM_CURIOSITY_WORKER_BATCH_SIZE", 1),
-    )
-
     from services.transfer.transfer_poller import TransferPollService
     transfer_poll = TransferPollService(session_factory=SessionLocal)
 
@@ -158,12 +148,6 @@ async def lifespan(app: FastAPI):
         interval_seconds=getattr(settings, "WORKFLOW_SCHEDULER_INTERVAL_SECONDS", 30),
         fn=workflow_schedule_tick.tick_once,
         run_immediately=True,
-    )
-    dynamic_scheduler.register(
-        name="system_curiosity_tick",
-        interval_seconds=getattr(settings, "SYSTEM_CURIOSITY_WORKER_INTERVAL_SECONDS", 60),
-        fn=system_curiosity_tick.tick_once,
-        run_immediately=False,
     )
     dynamic_scheduler.register(
         name="runtime_job_cleanup",

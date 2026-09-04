@@ -22,7 +22,7 @@ resizable window) opened from the taskbar / launcher. Tiles fall into three grou
 
 - **Work surfaces** — Chat, Meeting, Server Files, PDF Viewer, Document Editor, Define Function.
 - **Operations & observability** — Workflow Runs, Transfers, Audit Dashboard, System Logs,
-  System Cognition, Productivity.
+  Hooks, Productivity.
 - **Administration** — **AI Workbench** (the hub below), KeyVault, Mail Settings,
   Notification Recipients, Application Settings, PDF Templates, Shell Console.
 
