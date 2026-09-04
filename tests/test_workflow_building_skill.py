@@ -11,7 +11,7 @@ from sqlalchemy.orm import sessionmaker
 
 for _m in (
     "authenticate", "audit", "assistant", "tool", "assistant_tool", "mcp_server",
-    "assistant_output_chunk", "system_cognition", "log_entry", "application_settings",
+    "assistant_output_chunk", "log_entry", "application_settings",
     "skill", "skill_file", "assistant_skill", "skill_tool", "assistant_thread",
     "shell_script", "token_usage", "text_document", "provider", "fabric_data_agent",
     "transfer", "meeting_profile", "slash_command", "secret", "workflow",

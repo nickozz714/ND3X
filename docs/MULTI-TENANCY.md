@@ -53,7 +53,7 @@ assistants, threads/messages, skills(+files), tools, mcp_servers(+auth), workflo
 (+runs), providers(+models), capability_assignments (slot becomes unique **per org**
 → per-org routing + per-org API keys + per-org budgets), board_item (+ project_id),
 secrets, text_docs/chunks, token_usage, usage_budget (per org), meeting_profiles,
-system_memories/beliefs/curiosity, audit_trace_events, notification_recipients,
+audit_trace_events, notification_recipients,
 mail_settings, fabric_data_agents, repositories, slash_commands, prompt_variables,
 transfer_* .
 
@@ -78,7 +78,7 @@ in a later phase (the native `secrets` table is scoped normally).
    backfills every existing row to it and makes existing users owner/members.
    Nothing changes functionally.
 2. **Identity & chat core** — JWT org claim + OrgContext; auth on ask endpoints;
-   org filtering on threads/projects/messages/board/cognition/usage.
+   org filtering on threads/projects/messages/usage.
 3. **Configuration domain** — assistants, skills, tools, MCP servers, workflows,
    providers + routing + budgets per org.
 4. **Projects & grants** — members, project_skills/project_tools, session

@@ -10,7 +10,7 @@ from sqlalchemy import func, select
 
 from db.database import SessionLocal
 from models.assistant_thread import AssistantThreadModel, ThreadCategoryModel
-from services.system_cognition.models import utc_now_iso
+from utils.timestamps import utc_now_iso
 
 
 class ThreadCategoryRepository:

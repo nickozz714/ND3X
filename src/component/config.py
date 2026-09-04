@@ -148,12 +148,7 @@ class Settings(BaseModel):
     # ---- Mail ----
     MAIL_SECRET_KEY: str = ""
 
-    # ---- System cognition / workers ----
-    # SYSTEM_COGNITION_MODEL removed — uses the chat.cognition slot.
-    SYSTEM_COGNITION_MAX_HOPS: int = 4
-    SYSTEM_COGNITION_MAX_JOBS_PER_TURN: int = 2
-    SYSTEM_CURIOSITY_WORKER_BATCH_SIZE: int = 1
-    SYSTEM_CURIOSITY_WORKER_INTERVAL_SECONDS: int = 1
+    # ---- Workers ----
     WORKFLOW_SCHEDULER_INTERVAL_SECONDS: int = 30
     BOOTSTRAP_DATA: bool = False
 
@@ -254,8 +249,8 @@ class Settings(BaseModel):
     # ---- External tools ----
     EXA_API_KEY: str = ""
     EXA_TIMEOUT_S: float = 30.0
-    # Curiosity/cognition web research backend: "auto" (keyless DuckDuckGo unless
-    # an Exa key is set), "duckduckgo" (keyless), "exa", or "none".
+    # Web-research backend for the research tool: "auto" (keyless DuckDuckGo
+    # unless an Exa key is set), "duckduckgo" (keyless), "exa", or "none".
     RESEARCH_PROVIDER: str = "auto"
     # Light mode for local/small models: when the planner reply can't be parsed
     # as JSON even after a retry, salvage the model's raw text as the answer
@@ -270,20 +265,6 @@ class Settings(BaseModel):
     # ---- Settings encryption ----
     SETTINGS_ENCRYPTION_KEY: str = ""
 
-    # ---- Memory retrieval / injection ----
-    # MEMORY_RETRIEVAL_DECISION_MODEL removed — uses the chat.memory_decision slot.
-    ROUTER_MEMORY_INJECTION_ENABLED: bool = True
-    PLANNER_MEMORY_INJECTION_ENABLED: bool = True
-
-    # ---- System cognition embeddings ----
-    # SYSTEM_COGNITION_EMBEDDING_MODEL removed — uses the embeddings slot.
-    SYSTEM_COGNITION_EMBEDDING_DIMENSIONS: int | None = None
-    SYSTEM_COGNITION_EMBEDDING_BATCH_SIZE: int = 64
-
-    # Only enable manually/once. The bootstrap is idempotent, but embedding all
-    # existing records can cost tokens and time.
-    BOOTSTRAP_SYSTEM_COGNITION_EMBEDDINGS: bool = False
-    BOOTSTRAP_SYSTEM_COGNITION_EMBEDDING_MAX_BATCHES: int = 100
 
     # Multi-tenancy phase 7: convert legacy "chat folder" projects (no workspace
     # content of their own) into thread categories inside the owner's personal
@@ -341,10 +322,6 @@ settings = Settings(
 
     MAIL_SECRET_KEY=_env_or("MAIL_SECRET_KEY", _secrets_store.get("MAIL_SECRET_KEY", "")),
 
-    SYSTEM_COGNITION_MAX_HOPS=_env_int("SYSTEM_COGNITION_MAX_HOPS", 4),
-    SYSTEM_COGNITION_MAX_JOBS_PER_TURN=_env_int("SYSTEM_COGNITION_MAX_JOBS_PER_TURN", 2),
-    SYSTEM_CURIOSITY_WORKER_BATCH_SIZE=_env_int("SYSTEM_CURIOSITY_WORKER_BATCH_SIZE", 1),
-    SYSTEM_CURIOSITY_WORKER_INTERVAL_SECONDS=_env_int("SYSTEM_CURIOSITY_WORKER_INTERVAL_SECONDS", 1),
     WORKFLOW_SCHEDULER_INTERVAL_SECONDS=_env_int("WORKFLOW_SCHEDULER_INTERVAL_SECONDS", 30),
     BOOTSTRAP_DATA=_env_bool("BOOTSTRAP_DATA", False),
 
@@ -415,20 +392,7 @@ settings = Settings(
 
     SETTINGS_ENCRYPTION_KEY=_env_or("SETTINGS_ENCRYPTION_KEY", _secrets_store.get("SETTINGS_ENCRYPTION_KEY", "")),
 
-    ROUTER_MEMORY_INJECTION_ENABLED=_env_bool("ROUTER_MEMORY_INJECTION_ENABLED", True),
-    PLANNER_MEMORY_INJECTION_ENABLED=_env_bool("PLANNER_MEMORY_INJECTION_ENABLED", True),
-
-    SYSTEM_COGNITION_EMBEDDING_DIMENSIONS=_env_optional_int(
-        "SYSTEM_COGNITION_EMBEDDING_DIMENSIONS",
-        None,
-    ),
-    SYSTEM_COGNITION_EMBEDDING_BATCH_SIZE=_env_int("SYSTEM_COGNITION_EMBEDDING_BATCH_SIZE", 64),
-    BOOTSTRAP_SYSTEM_COGNITION_EMBEDDINGS=_env_bool("BOOTSTRAP_SYSTEM_COGNITION_EMBEDDINGS", False),
     FOLDER_PROJECT_MIGRATION_APPLY=_env_bool("FOLDER_PROJECT_MIGRATION_APPLY", False),
-    BOOTSTRAP_SYSTEM_COGNITION_EMBEDDING_MAX_BATCHES=_env_int(
-        "BOOTSTRAP_SYSTEM_COGNITION_EMBEDDING_MAX_BATCHES",
-        100,
-    ),
     FILES_DIR=_env_or("FILES_DIR", _roots.get("files_dir", "./files")),
     REPOS_DIR=_env_or("REPOS_DIR", _roots.get("repos_dir", "./repos")),
 )

@@ -69,9 +69,11 @@ Routing maps each **capability slot** to a model. Two display modes:
 |------|------|----------------|
 | **Agent model** (`chat.planner`) | Simple | The main brain: one loop that chooses skills, plans, uses tools, and writes the answer. **Required.** |
 | **Background agents** (`chat.background`) | Advanced | The model for **dispatched / background subagents** (`agent__dispatch`, `task__create`). Set a different — e.g. cheaper, or a separate cloud — model so background jobs don't queue behind your foreground turn. Empty → background dispatch is **refused** (no fallback); a per-call model override still works. A CLI-agent model here runs background jobs in **agent mode**. |
-| **Memory & learning** (`chat.cognition`) | Advanced | Reads finished conversations and records durable memories/beliefs. Empty → no long-term memory written. |
-| **Memory lookup decision** (`chat.memory_decision`) | Advanced | Tiny model judging whether a message is worth searching saved memories. Empty → memory lookup skipped. |
-| **Auto-decider** (`chat.auto_decision`) | Advanced | In Auto mode, answers the agent's questions / approves plans on your behalf so it runs unattended. A nano model is ideal. Empty → falls back to cognition, then the Agent model. |
+| **Background reasoning** (`chat.cognition`) | Advanced | Cheaper model for background work that isn't the answer: the AI wizards and conversation compaction. Empty → those fall back to the Agent model. |
+| **Auto-decider** (`chat.auto_decision`) | Advanced | In Auto mode, answers the agent's questions / approves plans on your behalf so it runs unattended. A nano model is ideal. Empty → falls back to background reasoning, then the Agent model. |
+
+> Long-term memory is **not** a routing slot any more — it lives outside ND3X
+> behind [hooks](../HOOKS.md).
 | **Meeting action detector** (`meeting.action_detector`) | — | During live meetings, watches the transcript and decides when to run a quick look-up. Runs every few seconds — use a nano model. Empty → meeting actions off. |
 | **AI wizards** (`wizard.generator`, plus `wizard.skill` / `wizard.workflow` / `wizard.meeting_profile`) | — | The "Generate with AI" wizards. `wizard.generator` is the shared default; the per-wizard slots override it. Empty → the wizards are off. |
 | **Search index** (`embeddings`) | Simple | Turns notes/documents into vectors for meaning-based search. **Required.** Changing it later requires a re-index. |
@@ -118,7 +120,7 @@ details.
 ## Optimising for cost vs performance
 
 The system makes ~one cheap selection call + an execution/answer phase per turn (plus
-optional background cognition/memory). Tune by slot:
+optional background reasoning). Tune by slot:
 
 **Cost-optimized**
 - Use **Advanced** mode.
@@ -140,9 +142,9 @@ optional background cognition/memory). Tune by slot:
 - Prefer low-latency cloud models; avoid large local models if your hardware makes them slow.
 
 **Balanced (recommended default)**
-- Strong **Agent model**; **small** Skill-choice + Memory-decision models; cheap
-  **cognition**; local embeddings if available. This keeps the expensive model on the one
-  step that determines answer quality and makes everything else cheap.
+- Strong **Agent model**; a **small** Skill-choice model; cheap **background
+  reasoning**; local embeddings if available. This keeps the expensive model on the
+  one step that determines answer quality and makes everything else cheap.
 
 > Tip: watch the **Usage → by stage** breakdown ([usage.md](usage.md)) after a change — it
 > shows exactly which slot is consuming tokens, so you can see the effect of moving a model

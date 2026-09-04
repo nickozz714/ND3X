@@ -11,7 +11,7 @@ system skills, and how the agent selects skills.
 > (cost vs performance), usage, users, and every desktop tile.
 >
 > **Want the mental model?** See [**How ND3X works**](docs/guide/how-it-works.md) — one
-> agent, skills→tools, workflows, cognition/memory, model routing, voice, and platform
+> agent, skills→tools, workflows, hooks/memory, model routing, voice, and platform
 > services, explained conceptually.
 
 > Models are never hard-coded. Every stage resolves its model from a routing slot;
@@ -183,9 +183,9 @@ screen by screen; this is the quick index.
 |------------|--------------|
 | **Chat attachments + retrieval** | Attach files and images per message (up to 5 × 10 MB). They're indexed into a per-thread search store so the agent retrieves the relevant parts; native provider file-search is used where available. |
 | **Context compaction** | Summarises a thread when its context window nears the limit, so long conversations keep running. |
-| **Important messages** | Flag a message to force a memory/cognition pass even when the turn looks trivial. |
-| **Thread / project delete** | Cleanly delete threads and projects (and optionally their memories, beliefs and curiosity jobs). |
-| **Cognition** | Long-term memories, beliefs, and curiosity/research, queryable per thread and per project. |
+| **Important messages** | Flag a message to re-fire the TurnEnd hooks for that turn, so an external memory can weight it. |
+| **Thread / project delete** | Cleanly delete threads and projects, with their messages. |
+| **Hooks** | Pluggable extension points that hand a turn to an external system and take context back — this is where long-term memory lives ([docs](docs/HOOKS.md)). Bring your own store; ND3X embeds none. |
 | **Usage truth-layer** | Per-thread, per-model token & cost accounting, reconciled against what providers actually report. |
 | **Agent narration / Auto-mode** | Live step-by-step narration, a propose-a-plan approval flow, and an auto-decider for autonomous turns. |
 | **Voice & live transcription** | Transcription (with speaker diarization) and a live meeting lane producing structured notes. |

@@ -82,9 +82,10 @@ def test_role_to_slot_mapping():
     assert role_to_slot("assistant:Foo") == "chat.planner"
     assert role_to_slot("workflow_planner:Foo:5") == "chat.planner"
     assert role_to_slot("cognition:MemoryExtractor") == "chat.cognition"
-    assert role_to_slot("memory_decision:router") == "chat.memory_decision"
-    assert role_to_slot("memory_decision:planner") == "chat.memory_decision"
     assert role_to_slot(None) == "chat.planner"
+    # memory_decision was removed with System Cognition; an unknown role now
+    # falls back to the planner slot rather than resolving a slot of its own.
+    assert role_to_slot("memory_decision:router") == "chat.planner"
 
 
 def test_cognition_slot_routes_to_assigned_model(db):
@@ -150,7 +151,7 @@ def test_forced_chat_model_overrides_slot(db):
 
 def test_forced_pick_does_not_hijack_utility_slots(db):
     # A chat-picker model drives the conversation ANSWER but must leave the cheap
-    # utility/decision slots (memory_decision, cognition) on their own assignment.
+    # utility slot (cognition) on its own assignment.
     from services.providers.chat_session import forced_chat_model
     from services.providers.anthropic_provider import AnthropicChatProvider
     from services.providers.ollama_provider import OllamaChatProvider
@@ -160,7 +161,6 @@ def test_forced_pick_does_not_hijack_utility_slots(db):
     om = reg.create_model(ProviderModelCreate(provider_id=op.id, model_id="qwen2.5:14b", capability="chat"))
     reg.set_assignment("chat.planner", om.id)
     reg.set_assignment("chat.cognition", om.id)
-    reg.set_assignment("chat.memory_decision", om.id)
     ap = reg.create_provider(ProviderCreate(name="Anthropic", provider_type="anthropic", api_key="k"))
     reg.create_model(ProviderModelCreate(provider_id=ap.id, model_id="claude-opus-4-8", capability="chat"))
 
@@ -171,8 +171,8 @@ def test_forced_pick_does_not_hijack_utility_slots(db):
         ans = router._resolve_chat("gpt-4.1-mini", "assistant:Foo")
         assert ans is not None and isinstance(ans[0], AnthropicChatProvider)
         assert ans[1] == "claude-opus-4-8"
-        # Utility/decision roles: forced pick IGNORED -> their own slot (qwen).
-        for role in ("cognition:Extractor", "memory_decision:retrieval"):
+        # Utility role: forced pick IGNORED -> its own slot (qwen).
+        for role in ("cognition:Extractor",):
             r = router._resolve_chat("gpt-4.1-mini", role)
             assert r is not None and isinstance(r[0], OllamaChatProvider), role
             assert r[1] == "qwen2.5:14b", role
@@ -197,14 +197,11 @@ def test_openai_assigned_slot_is_authoritative_not_hijacked(db):
     oa = reg.create_provider(ProviderCreate(name="OpenAI", provider_type="openai", api_key="k"))
     om = reg.create_model(ProviderModelCreate(provider_id=oa.id, model_id="gpt-4o-mini", capability="chat"))
     reg.set_assignment("chat.planner", om.id)
-    reg.set_assignment("chat.memory_decision", om.id)
 
     router = build_llm_router(_FakeOpenAI(), db)
     # Answer role (planner slot = OpenAI): base path, NOT hijacked to qwen.
     assert router._resolve_chat("gpt-4o-mini", "assistant:Foo") is None
     assert router._resolve_chat_model("gpt-4o-mini", "assistant:Foo") == "gpt-4o-mini"
-    # memory_decision on OpenAI: base path, not cognition's qwen slot.
-    assert router._resolve_chat(None, "memory_decision:retrieval") is None
     # sanity: the cognition role itself still uses its own (qwen) slot.
     cog = router._resolve_chat(None, "cognition:X")
     assert cog is not None and isinstance(cog[0], OllamaChatProvider)

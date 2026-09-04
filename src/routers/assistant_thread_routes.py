@@ -59,13 +59,10 @@ async def update_project(project_id: str, payload: Dict[str, Any]):
 async def delete_project(
     project_id: str,
     delete_threads: bool = Query(default=True),
-    delete_memories: bool = Query(default=False),
 ):
-    """Delete a project (and by default its threads + messages). Set
-    delete_memories=true to also remove thread/project-scoped memories, beliefs
-    and curiosity jobs — the front-end asks the user which they want."""
+    """Delete a project (and by default its threads + messages)."""
     return await AssistantProjectService().delete(
-        project_id, delete_threads=delete_threads, delete_memories=delete_memories
+        project_id, delete_threads=delete_threads
     )
 
 
@@ -139,19 +136,17 @@ async def update_thread(thread_id: str, payload: Dict[str, Any], ctx=Depends(req
 @router.delete("/threads/{thread_id}")
 async def delete_thread(
     thread_id: str,
-    delete_memories: bool = Query(default=False),
     ctx=Depends(require_project),
 ):
-    """Delete a thread + its messages. Set delete_memories=true to also remove
-    the thread's memories, beliefs and curiosity jobs (the front-end asks)."""
+    """Delete a thread + its messages."""
     svc = AssistantThreadService()
     await svc.assert_thread_visible(thread_id, org_id=ctx.org_id, project_id=ctx.project_id)
-    return await svc.delete_thread(thread_id, delete_memories=delete_memories)
+    return await svc.delete_thread(thread_id)
 
 @router.post("/threads/{thread_id}/messages/{message_id}/important")
 async def set_message_important(thread_id: str, message_id: str, payload: Dict[str, Any], ctx=Depends(require_project)):
-    """Flag/unflag a message as important. Flagging forces it into the cognition
-    pipeline (memory/belief/curiosity), bypassing the triviality router."""
+    """Flag/unflag a message as important. Flagging re-fires the TurnEnd hooks
+    for that turn with important=true, so an external memory can weight it."""
     svc = AssistantThreadService()
     await svc.assert_thread_visible(thread_id, org_id=ctx.org_id, project_id=ctx.project_id)
     important = bool(payload.get("important", True))

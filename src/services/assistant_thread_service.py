@@ -134,38 +134,24 @@ class AssistantThreadService:
         )
         if data is None:
             raise HTTPException(status_code=404, detail="Message not found")
-        # Flagging a message forces it through the cognition pipeline (memory,
-        # belief, curiosity) in the background, bypassing the triviality router.
+        # Flagging is an explicit "remember this" from the user, so it re-fires
+        # the TurnEnd hooks for that turn with important=True. An external memory
+        # backend can treat that flag as a stronger signal than an ordinary turn.
         if important:
-            import asyncio
-            asyncio.create_task(self._run_forced_cognition(thread_id, data))
+            from services.hooks.hook_service import dispatch_turn_end
+            dispatch_turn_end({
+                "thread_id": thread_id,
+                "turn_id": data.get("turn_id") or 0,
+                "project_id": data.get("project_id"),
+                "question": data.get("question") or "",
+                "answer": data.get("answer") or "",
+                "important": True,
+            }, project_id=data.get("project_id"))
         return {"ok": True, "important": important, "message": data["message"]}
 
-    async def _run_forced_cognition(self, thread_id: str, data: Dict[str, Any]) -> None:
-        try:
-            from services.openai_service import OpenAIResponsesService
-            from services.system_cognition.factory import create_system_cognition_service
-            openai = OpenAIResponsesService(model=None, embedding_model=None)
-            svc, _ = create_system_cognition_service(openai_service=openai)
-            await svc.post_turn(
-                question=data.get("question") or "",
-                answer=data.get("answer") or "",
-                thread_id=thread_id,
-                project_id=data.get("project_id"),
-                turn_id=data.get("turn_id") or 0,
-                force_important=True,
-            )
-        except Exception as exc:  # noqa: BLE001 — best-effort background job
-            from component.logging import get_logger
-            get_logger(__name__).warningx(
-                "Forced cognition for important message failed",
-                thread_id=thread_id, error=str(exc),
-            )
-
-    async def delete_thread(self, thread_id: str, *, delete_memories: bool = False) -> Dict[str, Any]:
+    async def delete_thread(self, thread_id: str) -> Dict[str, Any]:
         counts = await self.repository.delete_thread(
             thread_id=thread_id,
-            delete_memories=delete_memories,
         )
         if counts is None:
             raise HTTPException(status_code=404, detail="Thread not found")

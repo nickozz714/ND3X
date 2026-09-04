@@ -38,10 +38,6 @@ ALL_SLOTS = (
     # assignment is the configuration). A CLI-agent here makes background runs run
     # in agent mode. A per-call `model` on dispatch overrides this slot.
     "chat.background",
-    # Memory-retrieval decision (advanced, optional): assigned → that model
-    # decides per turn whether to retrieve memories; UNASSIGNED → the decision
-    # step is OFF entirely (no fallback to the planner model).
-    "chat.memory_decision",
     "chat.auto_decision",
     "meeting.action_detector",
     # AI "Generate with AI" wizards. wizard.generator is the shared default used

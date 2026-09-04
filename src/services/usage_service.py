@@ -26,7 +26,7 @@ def stage_of(role: Optional[str]) -> str:
     """Collapse a fine-grained role tag into a coarse orchestration stage.
 
     Roles are recorded per-turn with identifiers attached
-    (`router:123`, `writer:assistant:5`, `cognition:planner`, `memory_decision:router`).
+    (`router:123`, `writer:assistant:5`, `cognition:workflow_generator`).
     For the by-stage breakdown we group by the leading segment so all turns of the
     same kind aggregate together; an empty/None role becomes `unknown`."""
     if not role:

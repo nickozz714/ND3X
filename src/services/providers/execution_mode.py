@@ -53,7 +53,6 @@ CAP_CLASS: Dict[str, str] = {
     "chat.cognition": OUTSOURCEABLE,
     # a CLI agent here makes dispatched/background subagent runs run in agent mode
     "chat.background": OUTSOURCEABLE,
-    "chat.memory_decision": OUTSOURCEABLE,
     "chat.auto_decision": OUTSOURCEABLE,
     "meeting.action_detector": OUTSOURCEABLE,
     "wizard.generator": OUTSOURCEABLE,

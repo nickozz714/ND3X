@@ -55,7 +55,6 @@ def test_cap_class_covers_every_routing_slot_exactly():
 def test_cap_class_outsourceable_vs_modality():
     assert capability_class("chat.planner") == OUTSOURCEABLE
     assert capability_class("chat.cognition") == OUTSOURCEABLE
-    assert capability_class("chat.memory_decision") == OUTSOURCEABLE
     assert capability_class("chat.auto_decision") == OUTSOURCEABLE
     for slot in ("embeddings", "transcription", "tts", "voice", "realtime", "image_generation"):
         assert capability_class(slot) == MODALITY

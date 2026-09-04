@@ -37,8 +37,8 @@ The slot assignment **is** the configuration — the system never guesses:
 `execution_mode.CAP_CLASS` maps every routing slot (exactly `capability_router.ALL_SLOTS`) to:
 
 - **`outsourceable`** — text/reasoning/deciding: `chat.planner`, `chat.cognition`,
-  `chat.memory_decision`, `chat.auto_decision`, `meeting.action_detector`,
-  `wizard.*`. These may run in agent mode.
+  `chat.auto_decision`, `meeting.action_detector`, `wizard.*`. These may run in
+  agent mode.
 - **`modality`** — `embeddings`, `transcription`, `tts`, `voice`, `realtime`,
   `image_generation`. Orchestrator-only; CLI agents not assignable.
 
@@ -49,11 +49,8 @@ The slot assignment **is** the configuration — the system never guesses:
   gateway, answer returned as the reply.
 - **Workflow step**: the `agent` engine (alias `claude_code`) runs the step via
   `ClaudeCodeOperationRunner`, ending with the handoff envelope.
-- **Cognition** (`chat.cognition`): `post_turn` branches on `slot_mode` and runs
-  `CognitionAgentRunner` — one blackbox call returns `{decision, memories, beliefs,
-  curiosity}`, persisted via the repos.
-- **Decision/generator slots** (`chat.memory_decision`, `chat.auto_decision`,
-  `wizard.*`): `ask_orchestration_async` injects the `json_schema` into the prompt
+- **Decision/generator slots** (`chat.auto_decision`, `wizard.*`):
+  `ask_orchestration_async` injects the `json_schema` into the prompt
   for a CLI agent (it can't enforce `response_format`) and parses tolerantly.
 - **Web search** (`chat.web_search`): a CLI agent searches via its own WebSearch.
 
@@ -70,5 +67,5 @@ lifecycle, `last_json_object` envelope parsing).
    `CognitionAgentRunner`); otherwise it reuses the existing runners.
 3. Import it in `execution_mode.py` so its class is registered for type lookups.
 
-No changes to chat/workflow/cognition/decision code — those branch on the
+No changes to chat/workflow/decision code — those branch on the
 `is_cli_agent` capability, never on a provider-type string.

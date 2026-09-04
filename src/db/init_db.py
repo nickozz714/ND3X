@@ -18,7 +18,7 @@ async def init_db() -> None:
     from models import assistant_tool as _assistant_tools # noqa: F401
     from models import mcp_server as _mcp_server_models # noqa: F401
     from models import assistant_output_chunk as _assistant_output_chunk_models # noqa: F401
-    from models import system_cognition as _system_cognition_models  # noqa: F401
+    from models import hook as _hook_models  # noqa: F401
     from models import log_entry as _log_entry_models  # noqa: F401
     from models import application_settings as _application_settings_models # noqa: F401
     from models import skill as _skill_models  # noqa: F401
