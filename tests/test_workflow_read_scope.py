@@ -10,8 +10,7 @@ for _m in (
     "assistant_output_chunk", "system_cognition", "log_entry", "application_settings",
     "skill", "skill_file", "assistant_skill", "skill_tool", "assistant_thread",
     "shell_script", "token_usage", "text_document", "provider", "fabric_data_agent",
-    "transfer", "meeting_profile", "slash_command", "secret", "workflow", "board",
-    "playground",
+    "transfer", "meeting_profile", "slash_command", "secret", "workflow",
 ):
     __import__(f"models.{_m}")
 

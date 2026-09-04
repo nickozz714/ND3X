@@ -174,8 +174,6 @@ class AssistantThreadRepository:
         project_id_provided: bool = False,
         category_id: Optional[str] = None,
         category_id_provided: bool = False,
-        playground_id: Optional[str] = None,
-        playground_id_provided: bool = False,
         status: Optional[str] = None,
         is_archived: Optional[bool] = None,
         metadata_: Optional[Dict[str, Any]] = None,
@@ -199,18 +197,6 @@ class AssistantThreadRepository:
 
                 if category_id_provided:
                     row.category_id = category_id
-
-                if playground_id_provided:
-                    # Max 1 playground per thread en PERMANENT: zodra gezet mag
-                    # de koppeling niet meer wijzigen of losgekoppeld worden.
-                    if getattr(row, "playground_id", None):
-                        if playground_id and str(playground_id) != str(row.playground_id):
-                            from fastapi import HTTPException
-                            raise HTTPException(status_code=409,
-                                detail="Deze chat is al aan een playground gekoppeld — dat kan niet meer gewijzigd worden.")
-                        # gelijk of leeg (ontkoppelpoging) → negeren, binding blijft.
-                    else:
-                        row.playground_id = playground_id
 
                 if status is not None:
                     row.status = status
@@ -382,7 +368,6 @@ class AssistantThreadRepository:
             "org_id": getattr(row, "org_id", None),
             "project_id": row.project_id,
             "category_id": getattr(row, "category_id", None),
-            "playground_id": getattr(row, "playground_id", None),
             "status": row.status,
             "is_archived": bool(row.is_archived),
             "metadata_": row.metadata_ or {},

@@ -248,7 +248,7 @@ Verder in deze ronde afgedicht:
   org+project; runs erven het project van hun workflow en de executor zet de
   routing-contextvar voor de HELE run (secrets/routing/fabric/pdf/text-ingest
   gedragen zich nu ook in workflow-runs per project); update/delete/trigger
-  gegate op project. LLM-tools `workflow__*`, `board_*`, `repo_*` draaien op de
+  gegate op project. LLM-tools `workflow__*`, `repo_*` draaien op de
   projectcontext van de run i.p.v. ongescoped.
 - **Transfers**: `Host`, `Credential` en `Parameter` kregen `org_id`; de
   service filtert inclusief (eigen org + NULL) en stempelt bij create — voorheen
@@ -268,7 +268,7 @@ Verder in deze ronde afgedicht:
   nog geen aparte CRUD-router; wordt meegenomen wanneer die er komt.)
 
 ### Bekende FE-restpunten (laag risico, gedocumenteerd)
-- Projectgescopede tiles (KeyVault, Board, Repositories, Server Files, Mail,
+- Projectgescopede tiles (KeyVault, Repositories, Server Files, Mail,
   Notificaties, Workflows, Prompt Variables, Fabric, Assistants) herladen hun
   data via de globale **page-reload bij projectwissel** (AppShell), niet via een
   eigen `activeProjectId`-effect. Correct zolang die reload de enige manier is
@@ -277,6 +277,3 @@ Verder in deze ronde afgedicht:
 - Enkele van die tiles tonen (nog) geen org/project-badge; de drie net
   aangepakte secties (mail, notificaties, meeting profiles) en AI Models/MCP/
   Skills tonen de scope wel.
-- De playground-**terminal-WebSocket** valt buiten de `X-ND3X-Project`-header
-  (browser-WS kan geen header zetten); auth loopt via het JWT-querytoken met
-  een effectief-lidmaatschapscheck op het project in de backend.

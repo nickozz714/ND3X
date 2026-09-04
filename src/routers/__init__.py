@@ -13,8 +13,6 @@ from .mail_router import router as mail_routes
 from .notification_recipient_router import router as notification_recipient_routes
 from .prompt_variable_router import router as prompt_variable_routes
 from .systen_cognition import router as systen_cognition_routes
-from .playground_router import router as playground_routes
-from .playground_router import ws_router as playground_ws_routes
 from .logs import router as logs_routes
 from .application_settings import router as application_settings_routes
 from .skills import router as skills_routes
@@ -33,12 +31,10 @@ from .slash_command_router import router as slash_command_routes
 from .image_routes import router as image_routes
 from .import_export_router import router as import_export_routes
 from .secrets import router as secrets_routes
-from .board_router import router as board_routes
 from .tenancy_router import router as tenancy_routes
 from .background_task_router import router as background_task_routes
 from .repository_router import router as repository_routes
 from .internal_mcp_router import router as internal_mcp_routes
-from .azure_profile_router import router as azure_profile_routes
 
 all_routers = [
     tenancy_routes,
@@ -57,8 +53,6 @@ all_routers = [
     mail_routes,
     prompt_variable_routes,
     systen_cognition_routes,
-    playground_routes,
-    playground_ws_routes,
     logs_routes,
     application_settings_routes,
     skills_routes,
@@ -77,9 +71,7 @@ all_routers = [
     image_routes,
     import_export_routes,
     secrets_routes,
-    board_routes,
     background_task_routes,
     repository_routes,
     internal_mcp_routes,
-    azure_profile_routes,
 ]

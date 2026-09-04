@@ -99,21 +99,13 @@ class ClaudeCodeOperationRunner(CliAgentRunner):
         from services.providers.claude_code_provider import claude_code_model
         model_id = claude_code_model(model or exec_cfg.get("model") or cfg.get("default_model"))
 
-        # Give the autonomous run ND3X's own tools + MCP servers (Fabric, board,
-        # …) via the gateway, unless the step opts out. Web tools stay the CLI's
+        # Give the autonomous run ND3X's own tools + MCP servers (Fabric, …)
+        # via the gateway, unless the step opts out. Web tools stay the CLI's
         # own (the gateway excludes them). This is the global default the user
         # chose; set execution.nd3x_tools=false to run fully isolated.
         extra_args = list(exec_cfg.get("extra_args") or [])
         if mcp_config_path:
             extra_args += ["--mcp-config", mcp_config_path]
-
-        # Playground-bound step (Board Runner): strip the CLI to the ND3X gateway
-        # tools only (nd3x_only) so its work + reads run through the guarded
-        # container-shell and the data-egress-guard — no native I/O path that could
-        # leak customer data to the LLM. Unbound workflow steps keep their existing
-        # (admin-authored) behaviour with their own tools.
-        from services.playground.execution_context import active_playground_id
-        _pg_bound = bool(active_playground_id())
 
         from services.providers.claude_code_provider import ClaudeCodeChatProvider
         return ClaudeCodeChatProvider(
@@ -126,7 +118,6 @@ class ClaudeCodeOperationRunner(CliAgentRunner):
             timeout=exec_cfg.get("timeout") or cfg.get("timeout"),
             workdir=exec_cfg.get("workdir") or cfg.get("workdir"),
             extra_args=extra_args,
-            nd3x_only=_pg_bound,
         )
 
     @staticmethod
@@ -147,14 +138,9 @@ class ClaudeCodeOperationRunner(CliAgentRunner):
         # Expose ND3X's tools + MCP servers to the autonomous run via the stdio
         # gateway (unless the step opted out). Written to a temp --mcp-config the
         # CLI loads; removed after the run.
-        # Board Runner: when the step runs in a playground, tell the gateway so it
-        # exposes the guarded container-shell (system__shell_exec) and routes tool
-        # executes into that container + through the data-egress-guard.
-        from services.playground.execution_context import active_playground_id
-        _pg = active_playground_id()
         mcp_config_path: Optional[str] = None
         if self._want_nd3x_tools(operation_config or {}):
-            mcp_config_path = self.write_gateway_config(playground_id=_pg)
+            mcp_config_path = self.write_gateway_config()
 
         provider = self._build_provider(operation_config or {}, model, mcp_config_path=mcp_config_path)
         prompt = self._build_prompt(question, run_transcript)

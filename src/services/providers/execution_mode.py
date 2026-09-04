@@ -60,9 +60,6 @@ CAP_CLASS: Dict[str, str] = {
     "wizard.skill": OUTSOURCEABLE,
     "wizard.workflow": OUTSOURCEABLE,
     "wizard.meeting_profile": OUTSOURCEABLE,
-    # Board Runner default worker: an LLM model OR the Claude Code CLI — the
-    # per-item work is exactly what a CLI agent can be delegated.
-    "board.worker": OUTSOURCEABLE,
     # modality / realtime → no CLI-agent interface exists; orchestrator-only
     "embeddings": MODALITY,
     "transcription": MODALITY,

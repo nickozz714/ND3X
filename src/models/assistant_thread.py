@@ -103,11 +103,6 @@ class AssistantThreadModel(Base):
         nullable=True,
     )
 
-    # Playground-binding (docs/PLAYGROUND.md, fase 2): gebonden thread → de
-    # shell/bestands-tools van de agent voeren uit in die container. Bewust
-    # zonder FK (net als org_id): de service cleart de binding bij verwijderen.
-    playground_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
-
     status: Mapped[str] = mapped_column(String(40), nullable=False, default="active")
     is_archived: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 

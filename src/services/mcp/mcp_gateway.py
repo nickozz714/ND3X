@@ -1,7 +1,7 @@
 """
 services/mcp/mcp_gateway.py
 
-An MCP server that re-exposes ND3X's OWN tools (builtin tools like the board, and
+An MCP server that re-exposes ND3X's OWN tools (builtin tools, and
 every enabled MCP server such as Fabric) to the autonomous Claude Code CLI engine
 in a workflow. ND3X stays the source of truth and the auth owner: the gateway
 lists tools from the DB registry and delegates every call back to the MAIN server
@@ -51,38 +51,11 @@ async def _execute_tool(tool_id: int, args: Dict[str, Any]) -> Any:
         return await _TES(call_db).execute_tool(tool_id, args)
 
 
-async def _execute_builtin(tool_name: str, args: Dict[str, Any]) -> Any:
-    """Run a STATIC builtin (system__shell_exec) via the main server so the
-    playground routing + data-egress-guard apply. Delegation is required — a
-    non-delegated gateway has no shared builtin client/guard."""
-    url = os.environ.get("ND3X_INTERNAL_URL")
-    token = os.environ.get("ND3X_INTERNAL_TOKEN")
-    if url and token:
-        return await _delegate_execute(url, token, None, args, tool_name=tool_name)
-    from db.database import SessionLocal
-    from services.assistants.ask_job_callbacks import builtin_mcp_client
-    if builtin_mcp_client is None:
-        raise RuntimeError("builtin client unavailable")
-    with SessionLocal():
-        return await builtin_mcp_client.call(tool_name, args)
-
-
-async def _delegate_execute(url: str, token: str, tool_id: Optional[int], args: Dict[str, Any],
-                            *, tool_name: Optional[str] = None) -> Any:
-    """POST the tool call to the main server's internal execute endpoint.
-    ``tool_name`` addresses a static builtin (e.g. system__shell_exec) instead
-    of a DB tool id. The playground binding (set in the gateway env) rides along
-    so the main server runs it in the container + through the data-guard."""
+async def _delegate_execute(url: str, token: str, tool_id: Optional[int], args: Dict[str, Any]) -> Any:
+    """POST the tool call to the main server's internal execute endpoint."""
     import httpx
     endpoint = url.rstrip("/") + "/api/internal/mcp/execute"
-    body: Dict[str, Any] = {"args": args}
-    if tool_name:
-        body["tool_name"] = tool_name
-    else:
-        body["tool_id"] = tool_id
-    _pg = os.environ.get("ND3X_GATEWAY_PLAYGROUND")
-    if _pg:
-        body["playground_id"] = _pg
+    body: Dict[str, Any] = {"args": args, "tool_id": tool_id}
     async with httpx.AsyncClient(timeout=300.0) as client:
         resp = await client.post(
             endpoint,
@@ -133,59 +106,19 @@ def _selected_skills_from_env() -> Optional[set]:
     return {s.strip() for s in raw.split(",") if s.strip()}
 
 
-def _playground_allowlist(db) -> tuple[set, set, set]:
-    """Per-playground allowlist (ND3X_GATEWAY_PLAYGROUND): externe MCP-servers
-    (slugs) + tools (namen) die bij binding tóch zijn toegestaan, plus de skills
-    (namen) waartoe deze lab is beperkt. Leeg = default (mcp/tools: volledig
-    uitgekleed; skills: geen extra restrictie bovenop de turn-selectie)."""
-    pg_id = os.environ.get("ND3X_GATEWAY_PLAYGROUND")
-    if not pg_id:
-        return (set(), set(), set())
-    try:
-        from models.playground import Playground
-        p = db.get(Playground, pg_id)
-        if p is None:
-            return (set(), set(), set())
-        allow_mcp = {str(s).strip().lower() for s in (getattr(p, "allowed_mcp", None) or [])}
-        allow_tools = {str(t).strip() for t in (getattr(p, "allowed_tools", None) or [])}
-        allow_skills = {str(s).strip() for s in (getattr(p, "allowed_skills", None) or [])}
-        return (allow_mcp, allow_tools, allow_skills)
-    except Exception as exc:  # noqa: BLE001 — allowlist mag de gateway nooit breken
-        log.warningx("gateway: allowlist lezen mislukt", error=str(exc))
-        return (set(), set(), set())
-
-
-def _list_gateway_tools(db, selected_skills: Optional[set] = None,
-                        playground_bound: bool = False) -> List[Any]:
+def _list_gateway_tools(db, selected_skills: Optional[set] = None) -> List[Any]:
     """Enabled DB tools whose server is enabled, minus the excluded web tools.
     Each becomes one MCP tool that calls back into ToolExecutionService.
 
     ``selected_skills`` scopes skill-linked tools to the turn: a tool linked to
     one or more skills is only exposed when one of those skills was selected
     (None = no filtering — legacy behaviour for callers that don't pass skills).
-    Unlinked tools are always exposed.
-
-    ``playground_bound`` — when the run is bound to a playground, EXTERNAL
-    MCP-server tools (server_type http/sse/stdio, e.g. Fabric) are NOT exposed:
-    they run host-side with the HOST identity and their output bypasses the
-    data-egress-guard. In a bound chat all work must run in the container
-    (system__shell_exec, added separately) using the synced Azure profile — so
-    only builtin/internal tools are offered here. Also drops the builtin
-    ``system__shell_exec`` DB tool: the static container-shell in build_server is
-    the authoritative one when bound."""
+    Unlinked tools are always exposed."""
     from fastmcp.tools.tool import FunctionTool
     from services.mcp.tool_execution_service import ToolExecutionService  # noqa: F401
     from repository.tool_repository import ToolRepository
 
-    allow_mcp, allow_tools, allow_skills = (
-        _playground_allowlist(db) if playground_bound else (set(), set(), set()))
-
-    # Per-lab skill-restrictie: beperk de turn-skills tot wat deze lab toestaat.
-    # Leeg allow_skills = geen extra restrictie (turn-selectie blijft leidend).
     effective_skills = selected_skills
-    if playground_bound and allow_skills:
-        effective_skills = (set(allow_skills) if selected_skills is None
-                            else set(selected_skills) & set(allow_skills))
 
     skill_scoped: Dict[int, set] = {}
     if effective_skills is not None:
@@ -203,26 +136,8 @@ def _list_gateway_tools(db, selected_skills: Optional[set] = None,
         server = getattr(t, "mcp_server", None)
         if server is not None and not getattr(server, "is_enabled", True):
             continue
-        # Playground-gebonden: geen EXTERNE host-side MCP-tools (Fabric e.d.) —
-        # die draaien met de host-identiteit en buiten de container/guard om —
-        # TENZIJ ze via de per-playground allowlist expliciet zijn toegestaan.
-        if playground_bound and server is not None \
-                and str(getattr(server, "server_type", "")).lower() in ("http", "sse", "stdio"):
-            _slug = str(getattr(server, "slug", "") or "").lower()
-            _tname = (t.name or "").strip()
-            _server_ok = _slug in allow_mcp
-            _tool_ok = _tname in allow_tools
-            if not (_server_ok or _tool_ok):
-                continue
-            # Server toegestaan maar een tool-allowlist ingesteld → beperk tot die tools.
-            if _server_ok and allow_tools and _tname not in allow_tools:
-                continue
         name = (t.name or "").strip()
         if not name or name in _EXCLUDED_TOOL_NAMES:
-            continue
-        # De container-shell wordt bij binding als statische tool aangeboden
-        # (build_server) — de DB-variant hier zou host-side draaien.
-        if playground_bound and name == "system__shell_exec":
             continue
         if effective_skills is not None:
             linked = skill_scoped.get(t.id)
@@ -286,7 +201,7 @@ def _load_models() -> None:
         "assistant_output_chunk", "system_cognition", "log_entry", "application_settings",
         "skill", "skill_file", "assistant_skill", "skill_tool", "assistant_thread",
         "shell_script", "token_usage", "text_document", "provider", "fabric_data_agent",
-        "transfer", "meeting_profile", "slash_command", "secret", "board", "workflow",
+        "transfer", "meeting_profile", "slash_command", "secret", "workflow",
     ):
         try:
             __import__(f"models.{m}")
@@ -303,46 +218,17 @@ def build_server():
     _load_models()
     mcp = FastMCP(name="ND3X Gateway")
     selected = _selected_skills_from_env()
-    _pg_bound = bool(os.environ.get("ND3X_GATEWAY_PLAYGROUND"))
     with SessionLocal() as db:
-        tools = _list_gateway_tools(db, selected, playground_bound=_pg_bound)
+        tools = _list_gateway_tools(db, selected)
         for tool in tools:
             mcp.add_tool(tool)
-    # Statische builtin: de container-shell. Alleen exposen wanneer de run aan
-    # een playground gekoppeld is — dan is dit HET pad waarlangs een uitgeklede
-    # CLI (zonder eigen Bash) in de container werkt, mét de data-egress-guard.
-    # Buiten een playground niet nodig (de CLI heeft dan geen container).
-    if os.environ.get("ND3X_GATEWAY_PLAYGROUND"):
-        from fastmcp.tools.tool import FunctionTool
-
-        async def _shell_handler(command: str, timeout: float = 60) -> Any:
-            return await _execute_builtin("system__shell_exec", {"command": command, "timeout": timeout})
-
-        mcp.add_tool(FunctionTool(
-            name="system__shell_exec",
-            description=("Voer een bash-commando uit IN de gekoppelde lab-container "
-                         "(werkmap /workspace). Output gaat door de ND3X data-egress-guard. "
-                         "Dit is het enige uitvoeringspad; er zijn geen eigen shell/file-tools."),
-            parameters={
-                "type": "object",
-                "properties": {
-                    "command": {"type": "string", "description": "Het bash-commando"},
-                    "timeout": {"type": "number", "description": "Timeout in seconden (standaard 60)"},
-                },
-                "required": ["command"],
-            },
-            fn=_shell_handler,
-            meta={"nd3x_builtin": "system__shell_exec"},
-        ))
     log.infox("MCP gateway (stdio) gebouwd", tool_count=len(tools),
-              skill_scoped=selected is not None,
-              playground_shell=bool(os.environ.get("ND3X_GATEWAY_PLAYGROUND")))
+              skill_scoped=selected is not None)
     return mcp
 
 
 def mcp_config_for_cli(*, python: str | None = None, cwd: str | None = None,
-                       selected_skills: List[str] | None = None,
-                       playground_id: str | None = None) -> Dict[str, Any]:
+                       selected_skills: List[str] | None = None) -> Dict[str, Any]:
     """The --mcp-config object the workflow engine writes for the CLI. Starts
     this module as a stdio server under the same interpreter + source root.
 
@@ -362,10 +248,6 @@ def mcp_config_for_cli(*, python: str | None = None, cwd: str | None = None,
     }
     if selected_skills is not None:
         env["ND3X_GATEWAY_SKILLS"] = ",".join(s for s in selected_skills if s)
-    # Playground-binding: exposeert de container-shell in build_server en laat
-    # de tool-execute in de container + door de guard draaien.
-    if playground_id:
-        env["ND3X_GATEWAY_PLAYGROUND"] = str(playground_id)
     # Delegation target: the child LISTS tools from the DB itself, but EXECUTES
     # them by calling back into this (main) process over HTTP, so stdio-backed
     # tools (Fabric/OneLake) and their Azure session run once, here. Without these

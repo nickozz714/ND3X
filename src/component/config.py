@@ -285,13 +285,6 @@ class Settings(BaseModel):
     BOOTSTRAP_SYSTEM_COGNITION_EMBEDDINGS: bool = False
     BOOTSTRAP_SYSTEM_COGNITION_EMBEDDING_MAX_BATCHES: int = 100
 
-    # Playground (docs/PLAYGROUND.md): default dev-image voor nieuwe playgrounds.
-    # Rolling tag (geen versienummer) zodat pull-on-create altijd de nieuwste
-    # release levert; per playground overschrijfbaar via omgeving/image.
-    PLAYGROUND_DEFAULT_IMAGE: str = "python:3-bookworm"
-    # Bij aanmaken eerst `docker pull` (best-effort) zodat rolling tags verversen.
-    PLAYGROUND_PULL_ON_CREATE: bool = True
-
     # Multi-tenancy phase 7: convert legacy "chat folder" projects (no workspace
     # content of their own) into thread categories inside the owner's personal
     # project. False = dry-run only (logs what WOULD be converted); set to True
